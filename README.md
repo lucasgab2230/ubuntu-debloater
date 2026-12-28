@@ -11,10 +11,11 @@ Many Linux distributions, including Ubuntu and its derivatives, come pre-install
 ## Features
 
 - **Distribution-Aware Debloating:** Automatically detects your specific Ubuntu derivative and applies a tailored list of packages for removal, ensuring compatibility and minimizing risks.
-- **Safe Removal:** Designed with caution in mind, focusing on non-essential packages to prevent system breakage. It leverages `apt` commands for clean uninstallation.
+- **Safe Removal:** Designed with caution in mind, focusing on non-essential packages to prevent system breakage. It leverages `apt` commands for clean uninstallation. Essential packages (accessibility tools, `apt`/`dpkg`/`systemd`, desktop meta-packages, ...) are protected and are never targeted directly, even if added to a list.
+- **Simulation Before Removal:** Before removing anything, the script runs `apt-get -s purge` and shows **everything** that would be removed, including dependencies and desktop meta-packages (with a highlighted warning), so you confirm the exact final list.
 - **User Confirmation:** Prompts for user confirmation before executing any removal commands, giving you full control over what gets removed.
-- **Post-Removal Cleanup:** Includes steps to perform `autoremove` and `autoclean` operations after debloating to ensure all residual files are purged.
-- **Reversion Option (Experimental):** An experimental script is provided to help revert some common changes, offering a potential safety net.
+- **Post-Removal Cleanup:** `autoremove` is also simulated, listed and confirmed separately before it runs — never blindly — followed by `autoclean`.
+- **Removal Record & Reversion:** Exactly which packages were removed is recorded in `/var/lib/ubuntu-debloater/last-removed.txt` (with a log next to it). `scripts/revert_debloat.sh` reinstalls precisely those recorded packages — and refuses to guess when there is no record.
 - **Configurable Package Lists:** Easy-to-understand configuration files allow advanced users to customize the list of packages to be removed.
 
 ## Supported Distributions
@@ -50,7 +51,7 @@ The Ubuntu Debloater is designed to work with:
    ```bash
    sudo ./debloat.sh
    ```
-   The script will detect your distribution, display the packages it intends to remove, and ask for your confirmation.
+   The script will detect your distribution/flavor, simulate the removal and display everything `apt` would remove, and only proceed after your confirmation. Afterwards it asks separately before running `autoremove`.
 
 For more detailed instructions, customization options, and troubleshooting, please refer to the `docs/` directory.
 
