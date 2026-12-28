@@ -2,6 +2,7 @@
 # List of packages commonly considered "bloatware" for Kubuntu installations.
 # Each package name should be on a new line.
 # Lines starting with '#' are comments and will be ignored by the script.
+# Inline comments after a package name are also allowed:  package-name # why
 #
 # WARNING: Removing system packages can have unintended consequences.
 # Review this list carefully before running the debloater script.
