@@ -15,14 +15,14 @@ All package lists are located in the `config/` directory within the `debloater/`
 - `config/xubuntu_bloat.list`: For Xubuntu installations (with XFCE desktop).
 - `config/lubuntu_bloat.list`: For Lubuntu installations (with LXQt desktop).
 - `config/mint_bloat.list`: For Linux Mint installations (e.g., Cinnamon, MATE, XFCE editions).
-- `config/common_bloat.list` (Optional): This file can contain packages that are generally considered bloatware across _all_ Ubuntu derivatives. The `debloat.sh` script might be configured to use this in addition to a distribution-specific list.
+- `config/common_bloat.list`: Packages generally considered bloatware across _all_ Ubuntu derivatives. `debloat.sh` always merges this list with the distribution-specific one, de-duplicating entries.
 
 ## 3. Structure of a Package List File
 
 Each package list file is a plain text file with a very simple structure:
 
 - **One package name per line:** Each line should contain the exact name of a package you wish to remove.
-- **Comments:** Lines starting with a `#` symbol are treated as comments and are ignored by the script. You can use comments to explain why a package is listed or to temporarily disable its removal.
+- **Comments:** Lines starting with a `#` symbol are treated as comments and are ignored by the script, and inline comments after a package name (`package-name # why`) are stripped before the name is used. Invalid lines (not a valid Debian package name) are reported with a warning and skipped. Protected essential packages (accessibility, `apt`/`dpkg`/`systemd`, desktop meta-packages, ...) are also skipped with a warning, even if listed.
 - **Blank lines:** Empty lines are also ignored.
 
 **Example:**
