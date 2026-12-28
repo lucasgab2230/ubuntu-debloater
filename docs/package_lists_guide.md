@@ -47,7 +47,7 @@ Customizing these lists allows you to have fine-grained control over what gets r
 1.  **Open the relevant file:** Use a text editor to open the `.list` file corresponding to your distribution. For example, if you are on Kubuntu, you would open `config/kubuntu_bloat.list`.
     ```bash
     # Example using nano text editor
-    nano linuxtoys/debloater/config/kubuntu_bloat.list
+    nano config/kubuntu_bloat.list
     ```
 2.  **Add packages:** If you know of a package installed on your system that you consider bloatware and it's not already in the list, simply add its exact package name on a new line.
     - **How to find package names:** You can use `dpkg -l | grep <keyword>` or `apt list --installed | grep <keyword>` to find installed package names.

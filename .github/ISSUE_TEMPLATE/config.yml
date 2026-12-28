@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Usage guide
+    url: https://github.com/lucasgab2230/ubuntu-debloater/blob/main/docs/usage.md
+    about: Check the usage guide before opening an issue.
+  - name: Troubleshooting
+    url: https://github.com/lucasgab2230/ubuntu-debloater/blob/main/docs/troubleshooting.md
+    about: Common problems and how to revert a debloat.

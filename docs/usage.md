@@ -1,6 +1,6 @@
 # Usage Guide for Ubuntu Debloater
 
-This document provides detailed instructions on how to use the Ubuntu Debloater tool, part of the LinuxToys project. Follow these steps carefully to clean up your Ubuntu or Ubuntu-derived system.
+This document provides detailed instructions on how to use Ubuntu Debloater. Follow these steps carefully to clean up your Ubuntu or Ubuntu-derived system.
 
 ## 1. Prerequisites
 
@@ -13,15 +13,13 @@ Before you begin, ensure you have:
 
 ## 2. Getting the Debloater
 
-First, you need to get the `debloater` directory from the LinuxToys project.
-
-1.  **Clone the LinuxToys repository (if you haven't already):**
+1.  **Clone this repository:**
     ```bash
-    git clone [https://github.com/psygreg/linuxtoys.git](https://github.com/psygreg/linuxtoys.git)
+    git clone https://github.com/lucasgab2230/ubuntu-debloater.git
     ```
-2.  **Navigate into the debloater directory:**
+2.  **Navigate into the directory:**
     ```bash
-    cd linuxtoys/debloater
+    cd ubuntu-debloater
     ```
 
 ## 3. Making the Script Executable
@@ -111,7 +109,7 @@ If you find that essential functionality has been lost after debloating, `revert
 
 1.  **Navigate to the scripts directory:**
     ```bash
-    cd linuxtoys/debloater/scripts
+    cd ubuntu-debloater/scripts
     ```
 2.  **Make the script executable:**
     ```bash
