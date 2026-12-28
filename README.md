@@ -1,78 +1,239 @@
-# Ubuntu Debloater for LinuxToys
+# Ubuntu Debloater
 
-## Overview
+**Remove bloatware from Ubuntu and its flavors — safely, with a full simulation shown before anything is removed.**
 
-Welcome to the **Ubuntu Debloater**, a powerful and carefully designed tool within the [LinuxToys](https://github.com/psygreg/linuxtoys) project. This utility aims to help users streamline their Ubuntu and Ubuntu-derived systems (such as Kubuntu, Xubuntu, Lubuntu, and Linux Mint) by safely removing unnecessary "bloatware" packages. Our primary goal is to enhance system performance and reduce disk space usage without compromising system stability or core functionality.
+[🇧🇷 Leia em português](README.pt-BR.md)
 
-## Purpose
+[![License: MIT](https://img.shields.io/github/license/lucasgab2230/ubuntu-debloater)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/lucasgab2230/ubuntu-debloater)](https://github.com/lucasgab2230/ubuntu-debloater/stargazers)
+[![Forks](https://img.shields.io/github/forks/lucasgab2230/ubuntu-debloater)](https://github.com/lucasgab2230/ubuntu-debloater/network/members)
+[![Last commit](https://img.shields.io/github/last-commit/lucasgab2230/ubuntu-debloater)](https://github.com/lucasgab2230/ubuntu-debloater/commits/main)
+[![Top language](https://img.shields.io/github/languages/top/lucasgab2230/ubuntu-debloater)](https://github.com/lucasgab2230/ubuntu-debloater)
 
-Many Linux distributions, including Ubuntu and its derivatives, come pre-installed with a variety of applications and utilities that might not be essential for every user. While these applications can be convenient, they can also consume valuable system resources and disk space. The Ubuntu Debloater provides a systematic way to identify and remove these non-critical packages, giving you a leaner, faster, and more personalized operating system experience.
+Ubuntu, Kubuntu, Xubuntu, Lubuntu and Linux Mint ship with games, office
+suites, media apps and telemetry packages that many people never open.
+Ubuntu Debloater removes the ones you don't want — but unlike a copy-pasted
+`apt purge` list from a blog post, it **simulates the removal first** and
+shows you everything `apt` would take with it (dependencies and desktop
+meta-packages included) before you confirm. It records exactly what was
+removed, so you can put it back.
 
 ## Features
 
-- **Distribution-Aware Debloating:** Automatically detects your specific Ubuntu derivative and applies a tailored list of packages for removal, ensuring compatibility and minimizing risks.
-- **Safe Removal:** Designed with caution in mind, focusing on non-essential packages to prevent system breakage. It leverages `apt` commands for clean uninstallation. Essential packages (accessibility tools, `apt`/`dpkg`/`systemd`, desktop meta-packages, ...) are protected and are never targeted directly, even if added to a list.
-- **Simulation Before Removal:** Before removing anything, the script runs `apt-get -s purge` and shows **everything** that would be removed, including dependencies and desktop meta-packages (with a highlighted warning), so you confirm the exact final list.
-- **User Confirmation:** Prompts for user confirmation before executing any removal commands, giving you full control over what gets removed.
-- **Post-Removal Cleanup:** `autoremove` is also simulated, listed and confirmed separately before it runs — never blindly — followed by `autoclean`.
-- **Removal Record & Reversion:** Exactly which packages were removed is recorded in `/var/lib/ubuntu-debloater/last-removed.txt` (with a log next to it). `scripts/revert_debloat.sh` reinstalls precisely those recorded packages — and refuses to guess when there is no record.
-- **Configurable Package Lists:** Easy-to-understand configuration files allow advanced users to customize the list of packages to be removed.
-- **Categories & Profiles:** Packages are grouped into categories (`games`, `office`, `media`, `communication`, `telemetry`, `system`). Pick only some with `--category games,media`, or use `--profile light` for just the safer ones (games, telemetry, media).
-- **CLI:** `--dry-run` previews everything without removing, `--list` shows categories/packages with installed/protected marks, `--distro` forces a flavor's list, `--yes` skips prompts (simulation still shown), `--help` documents it all.
-- **Optional Snap Module:** Snap is never touched by default. Only with the explicit `--snap` flag does the script offer to remove bloatware snaps (App Center/Snap Store, Firefox, Thunderbird, ...), with its own warning and confirmation; `--snap --remove-snapd` additionally purges Snap support entirely.
-- **Telemetry Category:** Usage-statistics packages (e.g. `popularity-contest`) are their own category. Crash-reporting daemons (`whoopsie`, `apport`, `ubuntu-report`) stay protected unless you explicitly pass `--include-telemetry-daemons`.
+- **Flavor detection that actually works** — Kubuntu, Xubuntu and Lubuntu
+  all report `ID=ubuntu` in `/etc/os-release`, so the script detects the
+  flavor by its installed desktop meta-package and picks the right list.
+- **Simulation before removal** — runs `apt-get -s purge` and displays the
+  complete removal set, with a highlighted warning if a desktop
+  meta-package (e.g. `ubuntu-desktop`) would be removed along the way.
+- **Categories & profiles** — packages are grouped into `games`, `office`,
+  `media`, `communication`, `telemetry` and `system`. Remove only what you
+  want with `--category games,media`, or use `--profile light` for just the
+  safer categories (games, telemetry, media).
+- **`--dry-run` and `--list`** — preview everything, or list categories and
+  packages with installed / not installed / protected marks, removing
+  nothing.
+- **Protected packages** — accessibility tools, `apt`/`dpkg`/`systemd`,
+  desktop meta-packages and other essentials are never targeted, even if
+  someone adds them to a list.
+- **Removal record & revert** — exactly what was removed is written to
+  `/var/lib/ubuntu-debloater/last-removed.txt`;
+  `scripts/revert_debloat.sh` reinstalls precisely that, and refuses to
+  guess when there is no record.
+- **Safe cleanup** — `autoremove` is simulated, listed and confirmed
+  separately. Never blind.
+- **Optional Snap module** — Snap is never touched by default. Only with
+  the explicit `--snap` flag does it offer to remove bloatware snaps
+  (App Center/Snap Store, Firefox, Thunderbird, ...), with its own warning
+  and confirmation; removing Snap support entirely needs a second flag,
+  `--remove-snapd`.
+- **Telemetry as its own category** — `popularity-contest` and friends are
+  grouped separately; crash-reporting daemons (`whoopsie`, `apport`,
+  `ubuntu-report`) stay protected unless you explicitly pass
+  `--include-telemetry-daemons`.
+- **Plain, editable lists** — one package per line in `config/*.list`, with
+  inline comments explaining why each package is there.
 
-## Supported Distributions
+## Supported distributions
 
-The Ubuntu Debloater is designed to work with:
+| Distribution | Package list |
+| --- | --- |
+| Ubuntu (GNOME) | `config/ubuntu_bloat.list` |
+| Kubuntu | `config/kubuntu_bloat.list` |
+| Xubuntu | `config/xubuntu_bloat.list` |
+| Lubuntu | `config/lubuntu_bloat.list` |
+| Linux Mint | `config/mint_bloat.list` |
 
-- Ubuntu (Standard GNOME)
-- Kubuntu
-- Xubuntu
-- Lubuntu
-- Linux Mint (Cinnamon, MATE, XFCE editions)
+`config/common_bloat.list` is added on top of every flavor's list
+(duplicates are removed automatically).
 
-## Disclaimer & Warnings
+## Installation
 
-**USE WITH CAUTION!** While this tool is designed to be safe, removing system packages always carries an inherent risk.
+### Option 1: install as a command
 
-- **Backup Your System:** It is **highly recommended** to create a system backup or a snapshot (if using a virtual machine) before running this debloater.
-- **Review Package Lists:** Before running the script, we strongly advise you to review the package lists in the `config/` directory to understand exactly what will be removed.
-- **No Guarantees:** We cannot guarantee that removing certain packages won't affect specific functionalities you rely on, especially if you have unique software requirements or custom configurations.
-- **"Bloatware" is Subjective:** What one user considers "bloatware" another might find essential. The default lists are curated based on common perceptions but may not align with everyone's needs.
+```bash
+git clone https://github.com/lucasgab2230/ubuntu-debloater.git
+cd ubuntu-debloater
+sudo ./install.sh
+```
 
-## Basic Usage
+This installs to `/opt/ubuntu-debloater` and creates the
+`ubuntu-debloater` command:
 
-1. **Navigate to the Debloater Directory:**
-   ```bash
-   cd /path/to/linuxtoys/debloater
-   ```
-2. **Make the Script Executable:**
-   ```bash
-   chmod +x debloat.sh
-   ```
-3. **Run the Debloater (with sudo):**
-   ```bash
-   sudo ./debloat.sh
-   ```
-   The script will detect your distribution/flavor, show a summary by category, simulate the removal and display everything `apt` would remove, and only proceed after your confirmation. Afterwards it asks separately before running `autoremove`.
+```bash
+ubuntu-debloater --dry-run   # preview, removes nothing
+sudo ubuntu-debloater        # interactive run
+```
 
-   Useful options (see `./debloat.sh --help` for all of them):
+To uninstall: `sudo /opt/ubuntu-debloater/uninstall.sh`.
 
-   ```bash
-   ./debloat.sh --dry-run                    # preview only, remove nothing
-   ./debloat.sh --list --distro kubuntu      # categories/packages for Kubuntu
-   sudo ./debloat.sh --profile light         # only games, telemetry and media
-   sudo ./debloat.sh --category games,media  # only those categories
-   sudo ./debloat.sh --snap                  # also offer to remove bloatware snaps
-   ```
+### Option 2: run it directly from the clone
 
-For more detailed instructions, customization options, and troubleshooting, please refer to the `docs/` directory.
+```bash
+git clone https://github.com/lucasgab2230/ubuntu-debloater.git
+cd ubuntu-debloater
+chmod +x debloat.sh
+./debloat.sh --dry-run   # preview first!
+sudo ./debloat.sh
+```
+
+## Usage
+
+With no options, the run is interactive: detect the distro, show a summary
+by category, simulate the removal, ask for confirmation, remove, record
+what was removed, then offer a separately confirmed `autoremove` cleanup.
+
+```bash
+sudo ./debloat.sh                          # interactive run
+./debloat.sh --dry-run                     # preview only, remove nothing
+./debloat.sh --list                        # categories/packages for your distro
+./debloat.sh --list --distro kubuntu       # preview another flavor's list
+sudo ./debloat.sh --category games         # only remove games
+sudo ./debloat.sh --category games,media   # games and media
+sudo ./debloat.sh --profile light          # only games, telemetry and media
+sudo ./debloat.sh --snap                   # also offer to remove bloatware snaps
+sudo ./debloat.sh --snap --remove-snapd    # ...and Snap support entirely
+./debloat.sh --help                        # all options, documented
+```
+
+> **About `--snap`:** on Ubuntu 24.04+, Firefox and Thunderbird are Snap
+> packages, and so is the App Center. Removing those snaps means losing
+> those apps (and, with `--remove-snapd`, Snap support and Livepatch
+> entirely). That's why Snap is opt-in only, with its own warning and
+> confirmation. Read the warning before confirming.
+
+### What it looks like
+
+Real output of `--list --distro ubuntu` (excerpt):
+
+```text
+$ ./debloat.sh --list --distro ubuntu
+[INFO] Starting Ubuntu Debloater 2.0.0...
+[INFO] Using forced distribution list: Ubuntu (--distro ubuntu)
+
+----------------------------------------------------
+Packages by category for Ubuntu (profile: full):
+----------------------------------------------------
+
+[games]
+  - gnome-mahjongg [not installed]
+  - gnome-mines [not installed]
+  - gnome-sudoku [not installed]
+  - aisleriot [not installed]
+  - quadrapassel [not installed]
+  - hitori [not installed]
+  - lightsoff [not installed]
+  - swell-foop [not installed]
+[office]
+  - libreoffice-common [installed]
+  - libreoffice-calc [not installed]
+  - libreoffice-draw [not installed]
+  - libreoffice-impress [not installed]
+  - libreoffice-math [not installed]
+  - libreoffice-writer [not installed]
+[media]
+  - rhythmbox [not installed]
+  - cheese [not installed]
+  ...
+[telemetry]
+  - popularity-contest [not installed]
+  - whoopsie [protected]
+  - apport [protected]
+  - apport-gtk [protected]
+  - ubuntu-report [protected]
+```
+
+## Safety
+
+Removing system packages always carries some risk, so the tool is built
+around showing you exactly what will happen first:
+
+- **Always start with `--dry-run`.** It shows the candidates and the full
+  `apt` simulation without removing anything.
+- **Review the simulation.** If a desktop meta-package would be removed,
+  the script highlights it. That is your cue to stop and think.
+- **Back up first.** A system backup or VM snapshot before debloating is
+  strongly recommended.
+- **"Bloatware" is subjective.** The lists reflect common choices; if you
+  use LibreOffice or Thunderbird daily, don't remove the `office` or
+  `communication` categories. Edit the lists to match your system.
+- **`--yes` skips every prompt.** The simulation is still shown, but there
+  is no last chance to cancel. Review with `--dry-run` first, especially
+  in scripts.
+
+## Reverting
+
+Everything removed is recorded in
+`/var/lib/ubuntu-debloater/last-removed.txt` (snaps included, marked as
+snaps). To reinstall exactly what was recorded:
+
+```bash
+sudo ./scripts/revert_debloat.sh
+```
+
+If there is no record, the revert script explains that and installs
+nothing — it never guesses.
+
+## Customizing the package lists
+
+Each list in `config/` has one package per line, grouped by category
+markers:
+
+```text
+# category: games
+gnome-mahjongg
+gnome-mines # inline comments are fine
+# aisleriot   <- commented out = kept
+```
+
+Comment out (or delete) any package you want to keep, or add your own
+under the right `# category:` marker (`games`, `office`, `media`,
+`communication`, `telemetry`, `system`). See
+[docs/package_lists_guide.md](docs/package_lists_guide.md) for details,
+[docs/usage.md](docs/usage.md) for the full usage guide and
+[docs/troubleshooting.md](docs/troubleshooting.md) if something goes
+wrong.
+
+## Tests
+
+The test suite mocks `sudo`/`apt-get`/`dpkg-query`/`snap`, so it touches
+nothing on your system:
+
+```bash
+bash tests/test_debloat.sh
+shellcheck -x --source-path=SCRIPTDIR debloat.sh install.sh uninstall.sh scripts/*.sh tests/*.sh
+```
 
 ## Contributing
 
-We welcome contributions! If you have suggestions for improving package lists, enhancing the script, or adding support for new derivatives, please feel free to open an issue or submit a pull request on the main [LinuxToys GitHub repository](https://github.com/psygreg/linuxtoys).
+Issues and pull requests are welcome in **this** repository:
+<https://github.com/lucasgab2230/ubuntu-debloater>. Package suggestions,
+new flavor lists and bug reports all help — see
+[CONTRIBUTING.md](CONTRIBUTING.md) for how to get started.
+
+If Ubuntu Debloater cleaned up your system, consider giving it a ⭐ — it
+helps other people find it.
 
 ## License
 
-This Ubuntu Debloater tool is distributed under the [MIT License](LICENSE).
+[MIT](LICENSE) © Lucas Witchemichen

@@ -44,9 +44,9 @@ This document provides solutions to common issues you might encounter while usin
 
 **Solution:**
 
-- **Verify file structure:** Ensure that the `config/` directory and all the `.list` files are present in their correct locations, as outlined in the file structure (`linuxtoys/debloater/config/`).
+- **Verify file structure:** Ensure that the `config/` directory and all the `.list` files are present in their correct locations, as outlined in the file structure (`config/` next to `debloat.sh`).
 - **Check for typos:** Make sure the file names match exactly (e.g., `ubuntu_bloat.list` not `ubuntu_bloat.txt`).
-- **Re-clone the repository:** If files are missing, it's best to re-clone the LinuxToys repository to ensure you have all necessary components.
+- **Re-clone the repository:** If files are missing, it's best to re-clone this repository (https://github.com/lucasgab2230/ubuntu-debloater) to ensure you have all necessary components.
 
 ## 5. "Failed to remove some packages" Error
 
@@ -73,12 +73,12 @@ This document provides solutions to common issues you might encounter while usin
 **Solution:** This is the most critical issue and highlights the importance of backups.
 
 - **Identify the missing component:** Try to determine which specific application or feature is broken. This often points to a package that was removed.
-- **Use `revert_debloat.sh` (Experimental):** Run the `scripts/revert_debloat.sh` script. This will attempt to reinstall a predefined list of commonly removed packages.
+- **Use `revert_debloat.sh`:** Run the `scripts/revert_debloat.sh` script. It reinstalls exactly the packages recorded in `/var/lib/ubuntu-debloater/last-removed.txt` when they were removed.
   ```bash
-  cd linuxtoys/debloater
+  cd ubuntu-debloater
   sudo ./scripts/revert_debloat.sh
   ```
-  - **Note:** This script is experimental and might not restore everything.
+  - **Note:** If there is no removal record, it installs nothing instead of guessing.
 - **Manually reinstall packages:** If you know which package is missing, you can try to reinstall it manually:
   ```bash
   sudo apt install <package-name>
@@ -95,4 +95,4 @@ This document provides solutions to common issues you might encounter while usin
 - **Check for `--assume-yes` or `-y`:** Ensure you are not accidentally passing `--assume-yes` or `-y` to the `debloat.sh` script itself. The script uses `--assume-yes` internally for `apt` _after_ you confirm, but it should always ask you first.
 - **Script modification:** If you or someone else modified `debloat.sh`, the confirmation prompt might have been accidentally removed or bypassed. Compare your `debloat.sh` with the original version.
 
-If you encounter an issue not covered here, or if the solutions provided don't resolve your problem, please consider opening an issue on the [LinuxToys GitHub repository](https://github.com/psygreg/linuxtoys) with detailed information about your system and the problem.
+If you encounter an issue not covered here, or if the solutions provided don't resolve your problem, please consider opening an issue on the [Ubuntu Debloater GitHub repository](https://github.com/lucasgab2230/ubuntu-debloater/issues) with detailed information about your system and the problem.
