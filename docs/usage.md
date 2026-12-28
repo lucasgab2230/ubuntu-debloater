@@ -50,6 +50,39 @@ Now you can run the debloater script. It will guide you through the process.
     - If you confirm, the script removes the packages using `apt-get purge` and records exactly what was removed in `/var/lib/ubuntu-debloater/last-removed.txt` (log: `debloat.log` in the same directory; if that directory is not writable, a fallback under `~/.local/state/ubuntu-debloater/` is used and printed).
     - Finally, cleanup: `autoremove` is simulated and its package list is shown for a **separate** confirmation before running, followed by `apt-get autoclean`.
 
+### Command-line options
+
+Running with no options is the interactive flow above. The main options
+(`./debloat.sh --help` shows all of them, with examples):
+
+- `--dry-run` — show the detected distro, candidates and the full `apt`
+  simulation, then exit without removing anything or asking.
+- `--list` — list categories and packages for the distro, marking
+  `[installed]`, `[not installed]` and `[protected]`, then exit.
+- `--distro <ubuntu|kubuntu|xubuntu|lubuntu|mint>` — force a flavor's list
+  instead of detecting it (handy with `--list`/`--dry-run` for previews).
+- `--category <list>` — only consider the given comma-separated categories
+  (`games`, `office`, `media`, `communication`, `telemetry`, `system`).
+- `--profile light` — only the safer categories (games, telemetry, media);
+  `--profile full` (default) considers everything. Combined with
+  `--category`, the intersection applies.
+- `--yes` — skip confirmation prompts (the simulation is still shown).
+  Review with `--dry-run` first; there is no last chance to cancel.
+- `--snap` — **opt-in** Snap module: without it, Snap is never touched.
+  With it, the script lists the relevant installed snaps (App Center/Snap
+  Store, Firefox, Thunderbird, firmware updater, desktop integration),
+  warns about the consequences, asks for its own confirmation and removes
+  them in a safe order, recording them in the removal record (marked as
+  snaps, so `revert_debloat.sh` can `snap install` them back while snapd
+  exists). With `--dry-run`/`--list` it only previews.
+- `--snap --remove-snapd` — additionally remove the base snaps and purge
+  `snapd` itself (removing Snap support and Livepatch). Refuses to strand
+  snaps it does not manage.
+- `--include-telemetry-daemons` — also target `whoopsie`, `apport`,
+  `apport-gtk` and `ubuntu-report`. They are protected by default; this
+  explicit flag is the only way to include them, and it prints a strong
+  warning. `popularity-contest` is in the regular `telemetry` category.
+
 ## 5. After Debloating
 
 - **Restart your system:** For the changes to take full effect and to ensure everything is working as expected, it's a good idea to restart your computer after the debloating process is complete.
@@ -69,6 +102,7 @@ The debloater uses `.list` files in the `config/` directory to determine which p
 - **Editing:** You can open these files with any text editor (e.g., `nano`, `gedit`, `kate`, `mousepad`) and add or remove package names.
   - Each package name should be on a new line.
   - Lines starting with `#` are comments and will be ignored; inline comments after a package name (`package-name # why`) are also allowed. Invalid lines are reported and skipped.
+  - `# category: <name>` marker lines group the packages below them into a category (`games`, `office`, `media`, `communication`, `telemetry`, `system`) for `--category`/`--profile`/`--list`.
 - **Caution:** Only remove packages if you are absolutely certain you don't need them. Removing critical system packages can lead to instability or prevent your system from booting. Refer to `docs/package_lists_guide.md` for more details.
 
 ## 7. Reverting Changes

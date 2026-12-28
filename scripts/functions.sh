@@ -46,6 +46,19 @@ confirm_action() {
     esac
 }
 
+# Like confirm_action, but returns success without prompting when the first
+# argument is 1 (--yes). The simulation is always shown before this is
+# called, so --yes never removes anything the user has not seen listed.
+# Usage: confirm_or_yes <assume-yes 0|1> <prompt>
+confirm_or_yes() {
+    local assume_yes="$1" prompt="$2"
+    if [[ "$assume_yes" == "1" ]]; then
+        log_info "Proceeding without confirmation (--yes): ${prompt}"
+        return 0
+    fi
+    confirm_action "$prompt"
+}
+
 command_exists() {
     command -v "$1" >/dev/null 2>&1
 }
@@ -73,7 +86,7 @@ PROTECTED_PACKAGES=(
     # Essential desktop utilities
     gnome-disk-utility gnome-system-monitor yelp
     # Crash reporting
-    apport apport-gtk whoopsie
+    apport apport-gtk whoopsie ubuntu-report
     # Core system
     apt apt-utils dpkg sudo systemd systemd-sysv snapd
     network-manager network-manager-gnome
@@ -104,13 +117,50 @@ is_desktop_metapackage() {
     esac
 }
 
-# Read a package list file and print the valid package names, one per line.
+# --- Categories --------------------------------------------------------------
+# Package lists group packages with "# category: <name>" marker lines; every
+# package below a marker belongs to that category until the next marker.
+# Packages before any marker default to "system". Category names are stable
+# and in English so --category/--profile keep working across releases.
+KNOWN_CATEGORIES=(games office media communication telemetry system)
+
+is_known_category() {
+    local cat
+    for cat in "${KNOWN_CATEGORIES[@]}"; do
+        [[ "$1" == "$cat" ]] && return 0
+    done
+    return 1
+}
+
+# Crash-reporting / telemetry daemons. They are in PROTECTED_PACKAGES and
+# are deliberately NOT in the config lists; debloat.sh only targets them
+# behind the explicit --include-telemetry-daemons flag.
+TELEMETRY_DAEMONS=(whoopsie apport apport-gtk ubuntu-report)
+
+is_telemetry_daemon() {
+    local daemon
+    for daemon in "${TELEMETRY_DAEMONS[@]}"; do
+        [[ "$1" == "$daemon" ]] && return 0
+    done
+    return 1
+}
+
+# Read a package list file and print "<category> <package>" lines.
 # Full-line comments, inline comments ("package # why"), blank lines and
-# surrounding whitespace are handled. Invalid lines are reported on stderr
-# and skipped instead of silently becoming bogus package names.
-parse_package_list() {
-    local file="$1" line pkg
+# surrounding whitespace are handled. "# category: <name>" markers switch
+# the current category. Invalid lines and unknown categories are reported
+# on stderr and skipped instead of silently becoming bogus package names.
+parse_package_list_with_categories() {
+    local file="$1" line pkg category="system"
     while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" =~ ^[[:space:]]*#[[:space:]]*category:[[:space:]]*([a-z]+)[[:space:]]*$ ]]; then
+            if is_known_category "${BASH_REMATCH[1]}"; then
+                category="${BASH_REMATCH[1]}"
+            else
+                log_warn "Ignoring unknown category '${BASH_REMATCH[1]}' in ${file} (valid: ${KNOWN_CATEGORIES[*]})"
+            fi
+            continue
+        fi
         line="${line%%#*}"                       # strip inline comment
         line="${line#"${line%%[![:space:]]*}"}"  # trim leading whitespace
         line="${line%"${line##*[![:space:]]}"}"  # trim trailing whitespace
@@ -119,11 +169,20 @@ parse_package_list() {
         # Debian package names: lowercase letters, digits, '+', '-', '.',
         # starting with a letter or digit, optional ':arch' suffix.
         if [[ "$pkg" =~ ^[a-z0-9][a-z0-9+.-]*(:[a-z0-9-]+)?$ ]]; then
-            printf '%s\n' "$pkg"
+            printf '%s %s\n' "$category" "$pkg"
         else
             log_warn "Ignoring invalid line in ${file}: '${line}' (not a valid package name)"
         fi
     done < "$file"
+}
+
+# Read a package list file and print the valid package names, one per line
+# (categories stripped; used for the removal record).
+parse_package_list() {
+    local _category pkg
+    while read -r _category pkg; do
+        printf '%s\n' "$pkg"
+    done < <(parse_package_list_with_categories "$1")
 }
 
 # Print the packages apt would remove for a simulated command, one per line.
@@ -292,7 +351,9 @@ write_removal_record() {
         echo "# ubuntu-debloater removal record"
         echo "# date: $(date '+%Y-%m-%dT%H:%M:%S%z')"
         echo "# distro: ${distro}"
-        printf '%s\n' "$@"
+        if [[ $# -gt 0 ]]; then
+            printf '%s\n' "$@"
+        fi
     } > "$file"
 }
 
@@ -308,14 +369,210 @@ append_removal_record() {
     printf '%s\n' "$@" >> "$file"
 }
 
+# Append removed snaps to the record as "# snap: <name>" comment lines, so
+# parse_package_list (APT packages) ignores them and revert_debloat.sh can
+# tell snaps apart from .deb packages.
+# Usage: append_snap_record <file> <snap...>
+append_snap_record() {
+    local file="$1"; shift
+    [[ $# -eq 0 ]] && return 0
+    local snap
+    for snap in "$@"; do
+        printf '# snap: %s\n' "$snap" >> "$file"
+    done
+}
+
+# Print the snap names recorded in a removal record, one per line.
+parse_snap_record() {
+    local file="$1"
+    grep -E '^#[[:space:]]*snap:[[:space:]]*[a-z0-9][a-z0-9-]*[[:space:]]*$' "$file" 2>/dev/null \
+        | sed -E 's/^#[[:space:]]*snap:[[:space:]]*//; s/[[:space:]]*$//' || true
+}
+
+# --- Optional Snap module ------------------------------------------------------
+# Snap is only ever touched when the user passes --snap to debloat.sh.
+# Relevant bloatware snaps, in safe removal order (apps first). Base/runtime
+# snaps are only removed together with snapd itself (--remove-snapd).
+# Set to 1 by run_snap_module when snapd itself was purged (read by caller).
+SNAPD_REMOVED=0
+SNAP_APP_CANDIDATES=(
+    ubuntu-app-center snap-store firefox thunderbird
+    firmware-updater snapd-desktop-integration
+)
+SNAP_BASE_CANDIDATES=(
+    gtk-common-themes gnome-46-2404 gnome-42-2204
+    core24 core22 core20 bare snapd
+)
+
+# Print the names of all installed snaps, one per line (empty if snap is
+# not available). Uses a single 'snap list' call.
+installed_snaps() {
+    command_exists snap || return 0
+    snap list 2>/dev/null | awk 'NR > 1 { print $1 }'
+}
+
+# Print the installed snaps from a candidate list, in candidate order.
+# Usage: snap_candidates_installed <installed-list> <candidate...>
+snap_candidates_installed() {
+    local installed="$1"; shift
+    local candidate
+    for candidate in "$@"; do
+        if printf '%s\n' "$installed" | grep -qx "$candidate"; then
+            printf '%s\n' "$candidate"
+        fi
+    done
+}
+
+snap_consequences_warning() {
+    log_warn "Snap removal consequences:"
+    log_warn "  - Removing ubuntu-app-center/snap-store removes the graphical app store."
+    log_warn "  - Removing the firefox/thunderbird snaps removes those apps (on Ubuntu"
+    log_warn "    24.04+ they are only available as snaps by default); their profile"
+    log_warn "    data under ~/snap is purged too."
+    log_warn "  - Removing firmware-updater removes graphical firmware updates."
+    log_warn "  - Removing snapd entirely (--remove-snapd) also disables Ubuntu"
+    log_warn "    Pro Livepatch and every other snap on the system."
+}
+
+# Show what --snap would do, without removing anything (--dry-run/--list).
+# Usage: print_snap_preview <remove-snapd 0|1>
+print_snap_preview() {
+    local remove_snapd="$1"
+    display_message "Snap module preview (--snap):"
+    if ! command_exists snap; then
+        log_info "The 'snap' command was not found; there is nothing to do for Snap."
+        return 0
+    fi
+    local installed apps
+    installed="$(installed_snaps)"
+    apps="$(snap_candidates_installed "$installed" "${SNAP_APP_CANDIDATES[@]}")"
+    if [[ -z "$apps" ]]; then
+        log_info "No relevant bloatware snaps are installed."
+    else
+        log_info "These snaps would be removed (in this order):"
+        local snap
+        while IFS= read -r snap; do echo "- $snap"; done <<< "$apps"
+    fi
+    snap_consequences_warning
+    if [[ "$remove_snapd" == "1" ]]; then
+        log_warn "--remove-snapd: base snaps and the snapd package would also be purged."
+    fi
+    log_info "Preview only: no snaps were removed."
+}
+
+# Remove the relevant snaps after their own confirmation, recording each
+# removed snap in the removal record. Sets SNAPD_REMOVED=1 when snapd
+# itself was purged.
+# Usage: run_snap_module <assume-yes 0|1> <remove-snapd 0|1> <record> <log>
+run_snap_module() {
+    local assume_yes="$1" remove_snapd="$2" record_file="$3" log_file="$4"
+    SNAPD_REMOVED=0
+    display_message "Snap module (--snap)"
+    if ! command_exists snap; then
+        log_warn "The 'snap' command was not found; skipping the Snap module."
+        return 0
+    fi
+
+    local installed
+    installed="$(installed_snaps)"
+    local -a apps=() bases=()
+    local snap
+    while IFS= read -r snap; do
+        [[ -n "$snap" ]] && apps+=("$snap")
+    done < <(snap_candidates_installed "$installed" "${SNAP_APP_CANDIDATES[@]}")
+    if [[ "$remove_snapd" == "1" ]]; then
+        while IFS= read -r snap; do
+            [[ -n "$snap" ]] && bases+=("$snap")
+        done < <(snap_candidates_installed "$installed" "${SNAP_BASE_CANDIDATES[@]}")
+    fi
+
+    if [[ ${#apps[@]} -eq 0 && ${#bases[@]} -eq 0 && "$remove_snapd" != "1" ]]; then
+        log_info "No relevant bloatware snaps are installed. Nothing to do."
+        return 0
+    fi
+
+    if [[ ${#apps[@]} -gt 0 ]]; then
+        log_info "These snaps will be removed (in this order):"
+        for snap in "${apps[@]}"; do echo "- $snap"; done
+    fi
+    if [[ "$remove_snapd" == "1" ]]; then
+        log_warn "--remove-snapd: after the apps above, the base snaps"
+        log_warn "(${bases[*]:-none installed}) and the snapd package will be purged."
+        # Refuse to purge snapd while unknown snaps would be stranded.
+        local -a unknown=()
+        while IFS= read -r snap; do
+            [[ -z "$snap" ]] && continue
+            local known=0 candidate
+            for candidate in "${SNAP_APP_CANDIDATES[@]}" "${SNAP_BASE_CANDIDATES[@]}"; do
+                [[ "$snap" == "$candidate" ]] && known=1
+            done
+            [[ "$known" -eq 0 ]] && unknown+=("$snap")
+        done <<< "$installed"
+        if [[ ${#unknown[@]} -gt 0 ]]; then
+            log_warn "Other snaps are installed that this script does not manage:"
+            log_warn "  ${unknown[*]}"
+            log_warn "Remove them yourself first; snapd will NOT be purged in this run."
+            remove_snapd=0
+            bases=()
+        fi
+    fi
+    snap_consequences_warning
+
+    if ! confirm_or_yes "$assume_yes" "Do you want to remove these snaps?"; then
+        log_info "Snap removal cancelled by user. No snaps were removed."
+        [[ -n "$log_file" ]] && log_event "$log_file" "snap removal cancelled by user"
+        return 0
+    fi
+
+    local -a removed=() failed=()
+    for snap in "${apps[@]}" "${bases[@]}"; do
+        log_info "Removing snap: ${snap}"
+        if sudo snap remove --purge "$snap"; then
+            removed+=("$snap")
+        else
+            log_warn "Failed to remove snap '${snap}'; continuing with the rest."
+            failed+=("$snap")
+        fi
+    done
+
+    if [[ ${#removed[@]} -gt 0 ]]; then
+        append_snap_record "$record_file" "${removed[@]}"
+        log_info "Recorded ${#removed[@]} removed snap(s) in ${record_file}"
+        [[ -n "$log_file" ]] && log_event "$log_file" "removed snaps: ${removed[*]}"
+    fi
+    if [[ ${#failed[@]} -gt 0 ]]; then
+        log_warn "Could not remove snap(s): ${failed[*]}"
+        [[ -n "$log_file" ]] && log_event "$log_file" "snap removal FAILED for: ${failed[*]}"
+    fi
+
+    if [[ "$remove_snapd" == "1" ]]; then
+        if [[ ${#failed[@]} -gt 0 ]]; then
+            log_warn "Skipping the snapd purge because some snaps could not be removed."
+            return 0
+        fi
+        log_info "Purging the snapd package..."
+        if sudo apt-get purge --assume-yes snapd; then
+            # Read by debloat.sh after run_snap_module returns.
+            # shellcheck disable=SC2034
+            SNAPD_REMOVED=1
+            append_removal_record "$record_file" snapd
+            log_info "snapd purged. Snap support is removed from this system."
+            [[ -n "$log_file" ]] && log_event "$log_file" "snapd purged"
+        else
+            log_warn "Failed to purge snapd; check the output above."
+            [[ -n "$log_file" ]] && log_event "$log_file" "snapd purge FAILED"
+        fi
+    fi
+}
+
 # --- Post-removal cleanup ----------------------------------------------------
 
 # Simulate autoremove, show exactly what would be removed, ask for a separate
 # confirmation, and only then run it. Afterwards clears the apt cache.
-# Usage: run_cleanup [record-file] [log-file]
+# Usage: run_cleanup [record-file] [log-file] [assume-yes 0|1]
 # Packages removed by autoremove are appended to the record file when given.
 run_cleanup() {
-    local record_file="${1:-}" log_file="${2:-}"
+    local record_file="${1:-}" log_file="${2:-}" assume_yes="${3:-0}"
     display_message "Post-removal cleanup"
 
     local -a autoremove_pkgs=()
@@ -335,7 +592,7 @@ run_cleanup() {
             echo "- $pkg"
         done
         warn_if_metapackage "${autoremove_pkgs[@]}"
-        if confirm_action "Run autoremove to remove the packages listed above?"; then
+        if confirm_or_yes "$assume_yes" "Run autoremove to remove the packages listed above?"; then
             if sudo apt-get autoremove --purge --assume-yes; then
                 log_info "Autoremove completed."
                 if [[ -n "$record_file" ]]; then

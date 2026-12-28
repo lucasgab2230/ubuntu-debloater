@@ -17,6 +17,10 @@ Many Linux distributions, including Ubuntu and its derivatives, come pre-install
 - **Post-Removal Cleanup:** `autoremove` is also simulated, listed and confirmed separately before it runs — never blindly — followed by `autoclean`.
 - **Removal Record & Reversion:** Exactly which packages were removed is recorded in `/var/lib/ubuntu-debloater/last-removed.txt` (with a log next to it). `scripts/revert_debloat.sh` reinstalls precisely those recorded packages — and refuses to guess when there is no record.
 - **Configurable Package Lists:** Easy-to-understand configuration files allow advanced users to customize the list of packages to be removed.
+- **Categories & Profiles:** Packages are grouped into categories (`games`, `office`, `media`, `communication`, `telemetry`, `system`). Pick only some with `--category games,media`, or use `--profile light` for just the safer ones (games, telemetry, media).
+- **CLI:** `--dry-run` previews everything without removing, `--list` shows categories/packages with installed/protected marks, `--distro` forces a flavor's list, `--yes` skips prompts (simulation still shown), `--help` documents it all.
+- **Optional Snap Module:** Snap is never touched by default. Only with the explicit `--snap` flag does the script offer to remove bloatware snaps (App Center/Snap Store, Firefox, Thunderbird, ...), with its own warning and confirmation; `--snap --remove-snapd` additionally purges Snap support entirely.
+- **Telemetry Category:** Usage-statistics packages (e.g. `popularity-contest`) are their own category. Crash-reporting daemons (`whoopsie`, `apport`, `ubuntu-report`) stay protected unless you explicitly pass `--include-telemetry-daemons`.
 
 ## Supported Distributions
 
@@ -51,7 +55,17 @@ The Ubuntu Debloater is designed to work with:
    ```bash
    sudo ./debloat.sh
    ```
-   The script will detect your distribution/flavor, simulate the removal and display everything `apt` would remove, and only proceed after your confirmation. Afterwards it asks separately before running `autoremove`.
+   The script will detect your distribution/flavor, show a summary by category, simulate the removal and display everything `apt` would remove, and only proceed after your confirmation. Afterwards it asks separately before running `autoremove`.
+
+   Useful options (see `./debloat.sh --help` for all of them):
+
+   ```bash
+   ./debloat.sh --dry-run                    # preview only, remove nothing
+   ./debloat.sh --list --distro kubuntu      # categories/packages for Kubuntu
+   sudo ./debloat.sh --profile light         # only games, telemetry and media
+   sudo ./debloat.sh --category games,media  # only those categories
+   sudo ./debloat.sh --snap                  # also offer to remove bloatware snaps
+   ```
 
 For more detailed instructions, customization options, and troubleshooting, please refer to the `docs/` directory.
 

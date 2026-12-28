@@ -5,12 +5,15 @@
 # Each package name should be on a new line.
 # Lines starting with '#' are comments and will be ignored by the script.
 # Inline comments after a package name are also allowed:  package-name # why
+# Packages are grouped by '# category: <name>' markers (games, office, media,
+# communication, telemetry, system) used by --category/--profile/--list.
 #
 # WARNING: Removing system packages can have unintended consequences.
 # Review this list carefully before running the debloater script.
 # If you are unsure about a package, it's safer to leave it commented out or remove it from the list.
 
 # --- Games ---
+# category: games
 gnome-mahjongg
 gnome-mines
 gnome-sudoku
@@ -22,6 +25,7 @@ swell-foop
 # These are common GNOME games often found across Ubuntu flavors.
 
 # --- Internet and Communication (if not used) ---
+# category: communication
 remmina
 remmina-plugin-vnc
 remmina-plugin-secret
@@ -29,9 +33,11 @@ remmina-plugin-rdp
 # Remote desktop client and its plugins.
 
 # --- Multimedia and Graphics (if not used) ---
+# category: media
 simple-scan # Document scanner - if you don't have a scanner or prefer a different tool
 
-# --- System Utilities (review carefully, some might be useful for troubleshooting) ---
+# --- Telemetry (usage statistics; crash-reporting daemons stay protected) ---
+# category: telemetry
 # NOTE: The following packages should NOT be removed as they are essential for system functionality:
 # apport/apport-gtk/whoopsie - Core crash reporting system, removing can cause system instability
 popularity-contest # Sends anonymous usage statistics - often removed for privacy or minimal footprint

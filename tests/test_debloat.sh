@@ -28,6 +28,8 @@ CURRENT_TEST=""
 #   MOCK_LOG_FILE        every mock apt-get invocation, one per line
 #   MOCK_SIM_EXTRA       extra package the purge simulation reports (optional)
 #   MOCK_AUTOREMOVE_PKG  package the autoremove simulation reports (optional)
+#   MOCK_SNAP_INSTALLED_FILE  one "installed" snap name per line
+#   MOCK_SNAP_LOG_FILE        every mock snap invocation, one per line
 
 cat > "${MOCK_BIN}/sudo" <<'MOCK'
 #!/bin/bash
@@ -105,7 +107,32 @@ esac
 exit 0
 MOCK
 
-chmod +x "${MOCK_BIN}/sudo" "${MOCK_BIN}/dpkg-query" "${MOCK_BIN}/apt-get"
+cat > "${MOCK_BIN}/snap" <<'MOCK'
+#!/bin/bash
+echo "snap $*" >> "$MOCK_SNAP_LOG_FILE"
+case "${1:-}" in
+    list)
+        echo "Name  Version  Rev  Tracking  Publisher  Notes"
+        while IFS= read -r name; do
+            [[ -n "$name" ]] && echo "$name  1.0  1  latest/stable  mock  -"
+        done < "$MOCK_SNAP_INSTALLED_FILE"
+        ;;
+    remove)
+        # snap remove --purge <name>
+        name="${@: -1}"
+        tmp="$(mktemp)"
+        grep -vx "$name" "$MOCK_SNAP_INSTALLED_FILE" > "$tmp" || true
+        mv "$tmp" "$MOCK_SNAP_INSTALLED_FILE"
+        ;;
+    install)
+        name="${@: -1}"
+        grep -qx "$name" "$MOCK_SNAP_INSTALLED_FILE" 2>/dev/null || echo "$name" >> "$MOCK_SNAP_INSTALLED_FILE"
+        ;;
+esac
+exit 0
+MOCK
+
+chmod +x "${MOCK_BIN}/sudo" "${MOCK_BIN}/dpkg-query" "${MOCK_BIN}/apt-get" "${MOCK_BIN}/snap"
 
 # --- Test harness ------------------------------------------------------------
 
@@ -118,6 +145,8 @@ setup_sandbox() {
     mkdir -p "$CONFIG_DIR_TEST" "$STATE_DIR_TEST"
     : > "${SANDBOX}/installed.txt"
     : > "${SANDBOX}/apt.log"
+    : > "${SANDBOX}/snaps.txt"
+    : > "${SANDBOX}/snap.log"
     # Default: empty lists for every distro; tests overwrite what they need.
     local list
     for list in ubuntu kubuntu xubuntu lubuntu mint common; do
@@ -132,6 +161,8 @@ ID_LIKE=debian
 EOF
     export MOCK_INSTALLED_FILE="${SANDBOX}/installed.txt"
     export MOCK_LOG_FILE="${SANDBOX}/apt.log"
+    export MOCK_SNAP_INSTALLED_FILE="${SANDBOX}/snaps.txt"
+    export MOCK_SNAP_LOG_FILE="${SANDBOX}/snap.log"
     export MOCK_SIM_EXTRA=""
     export MOCK_AUTOREMOVE_PKG=""
     export UBUNTU_DEBLOATER_OS_RELEASE="${SANDBOX}/os-release"
@@ -151,6 +182,19 @@ run_debloat() {
     OUTPUT="$(printf '%s' "$1" | bash "${REPO_DIR}/debloat.sh" 2>&1)"
     EXIT_CODE=$?
 }
+
+# Run debloat.sh with arguments and the given stdin.
+run_debloat_args() {
+    local stdin_data="$1"; shift
+    OUTPUT="$(printf '%s' "$stdin_data" | bash "${REPO_DIR}/debloat.sh" "$@" 2>&1)"
+    EXIT_CODE=$?
+}
+
+set_snaps() {
+    printf '%s\n' "$@" > "$MOCK_SNAP_INSTALLED_FILE"
+}
+
+snap_log() { cat "$MOCK_SNAP_LOG_FILE"; }
 
 run_revert() {
     OUTPUT="$(printf '%s' "$1" | bash "${REPO_DIR}/scripts/revert_debloat.sh" 2>&1)"
@@ -355,6 +399,260 @@ for list in "${REPO_DIR}"/config/*.list; do
     esac
 done
 [[ $PARSE_OK -eq 1 ]] && pass
+
+# 11. --help and --version exit 0 and document the CLI.
+begin_test "cli: --help and --version"
+run_debloat_args "" --help
+HELP_OK=0
+[[ $EXIT_CODE -eq 0 ]] && assert_contains "$OUTPUT" "--dry-run" "help documents dry-run" \
+    && assert_contains "$OUTPUT" "--snap" "help documents snap" && HELP_OK=1
+run_debloat_args "" --version
+if [[ "$HELP_OK" -eq 1 && $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$OUTPUT" "ubuntu-debloater " "version printed"; then
+    pass
+fi
+
+# 12. Unknown arguments and invalid option values fail with a clear error.
+begin_test "cli: invalid arguments are rejected"
+run_debloat_args "" --frobnicate
+BAD1=$EXIT_CODE
+run_debloat_args "" --distro plan9
+BAD2=$EXIT_CODE
+run_debloat_args "" --category bogus
+BAD3=$EXIT_CODE
+run_debloat_args "" --profile medium
+BAD4=$EXIT_CODE
+run_debloat_args "" --remove-snapd
+BAD5=$EXIT_CODE
+if [[ $BAD1 -ne 0 && $BAD2 -ne 0 && $BAD3 -ne 0 && $BAD4 -ne 0 && $BAD5 -ne 0 ]] \
+    && assert_contains "$OUTPUT" "--remove-snapd only makes sense together with --snap" "snapd flag guard" \
+    && assert_not_contains "$(apt_log)" "purge" "nothing purged on CLI error"; then
+    pass
+fi
+
+# 13. --dry-run shows the simulation but never purges or asks.
+begin_test "cli: --dry-run removes nothing"
+cat > "${CONFIG_DIR_TEST}/ubuntu_bloat.list" <<'EOF'
+# category: games
+game-pkg
+EOF
+set_installed game-pkg ubuntu-desktop
+run_debloat_args "" --dry-run
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$OUTPUT" "Simulation result" "simulation shown" \
+    && assert_contains "$OUTPUT" "Dry run: nothing was removed" "dry-run notice" \
+    && assert_contains "$(apt_log)" "apt-get -s purge game-pkg" "simulation ran" \
+    && assert_not_contains "$(apt_log)" "purge --assume-yes" "no real purge" \
+    && [[ ! -f "${STATE_DIR_TEST}/last-removed.txt" ]]; then
+    pass
+fi
+
+# 14. --list shows categories with installed/protected marks, removes nothing.
+begin_test "cli: --list shows categories and marks"
+cat > "${CONFIG_DIR_TEST}/ubuntu_bloat.list" <<'EOF'
+# category: games
+game-pkg
+missing-game
+# category: telemetry
+popularity-contest
+EOF
+set_installed game-pkg popularity-contest whoopsie ubuntu-desktop
+run_debloat_args "" --list
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$OUTPUT" "[games]" "games category" \
+    && assert_contains "$OUTPUT" "game-pkg [installed]" "installed mark" \
+    && assert_contains "$OUTPUT" "missing-game [not installed]" "not installed mark" \
+    && assert_contains "$OUTPUT" "whoopsie [protected]" "telemetry daemon protected by default" \
+    && assert_not_contains "$(apt_log)" "purge" "list never purges"; then
+    pass
+fi
+
+# 15. --distro forces another flavor's list.
+begin_test "cli: --distro forces the list"
+echo "kde-pkg" > "${CONFIG_DIR_TEST}/kubuntu_bloat.list"
+set_installed kde-pkg ubuntu-desktop
+run_debloat_args $'y\n' --distro kubuntu
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$OUTPUT" "Using forced distribution list: Kubuntu" "forced distro" \
+    && assert_contains "$(apt_log)" "apt-get purge --assume-yes kde-pkg" "kubuntu list used"; then
+    pass
+fi
+
+# 16. --category restricts the removal to the chosen categories.
+begin_test "cli: --category filters packages"
+cat > "${CONFIG_DIR_TEST}/ubuntu_bloat.list" <<'EOF'
+# category: games
+game-pkg
+# category: office
+office-pkg
+EOF
+set_installed game-pkg office-pkg ubuntu-desktop
+run_debloat_args $'y\n' --category games
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$(apt_log)" "apt-get purge --assume-yes game-pkg" "only games purged" \
+    && assert_not_contains "$(apt_log)" "office-pkg" "office untouched"; then
+    pass
+fi
+
+# 17. --profile light excludes office/communication/system.
+begin_test "cli: --profile light excludes office"
+cat > "${CONFIG_DIR_TEST}/ubuntu_bloat.list" <<'EOF'
+# category: games
+game-pkg
+# category: office
+office-pkg
+# category: media
+media-pkg
+# category: communication
+chat-pkg
+EOF
+set_installed game-pkg office-pkg media-pkg chat-pkg ubuntu-desktop
+run_debloat_args $'y\n' --profile light
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$(apt_log)" "apt-get purge --assume-yes game-pkg media-pkg" "light set purged" \
+    && assert_not_contains "$(apt_log)" "office-pkg" "office excluded" \
+    && assert_not_contains "$(apt_log)" "chat-pkg" "communication excluded"; then
+    pass
+fi
+
+# 18. --yes skips every prompt (removal and autoremove) but still simulates.
+begin_test "cli: --yes needs no stdin"
+echo "some-pkg" > "${CONFIG_DIR_TEST}/ubuntu_bloat.list"
+set_installed some-pkg ubuntu-desktop old-lib
+export MOCK_AUTOREMOVE_PKG="old-lib"
+run_debloat_args "" --yes
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$OUTPUT" "Simulation result" "simulation still shown" \
+    && assert_contains "$(apt_log)" "apt-get purge --assume-yes some-pkg" "purged without prompt" \
+    && assert_contains "$(apt_log)" "apt-get autoremove --purge --assume-yes" "autoremove without prompt"; then
+    pass
+fi
+
+# 19. Interactive summary by category is shown before confirmation.
+begin_test "cli: category summary before confirming"
+cat > "${CONFIG_DIR_TEST}/ubuntu_bloat.list" <<'EOF'
+# category: games
+game-a
+game-b
+# category: office
+office-pkg
+EOF
+set_installed game-a game-b office-pkg ubuntu-desktop
+run_debloat_args $'n\n'
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$OUTPUT" "Summary by category" "summary shown" \
+    && assert_contains "$OUTPUT" "games: 2" "games count" \
+    && assert_contains "$OUTPUT" "office: 1" "office count"; then
+    pass
+fi
+
+# 20. Telemetry daemons are only targeted behind the explicit flag.
+begin_test "telemetry: daemons protected unless explicitly included"
+cat > "${CONFIG_DIR_TEST}/ubuntu_bloat.list" <<'EOF'
+# category: telemetry
+popularity-contest
+EOF
+set_installed popularity-contest whoopsie apport ubuntu-desktop
+run_debloat_args $'y\n'
+DEFAULT_LOG="$(apt_log)"
+: > "$MOCK_LOG_FILE"
+set_installed popularity-contest whoopsie apport ubuntu-desktop
+run_debloat_args $'y\n' --include-telemetry-daemons
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_not_contains "$DEFAULT_LOG" "whoopsie" "daemon untouched by default" \
+    && assert_contains "$(apt_log)" "whoopsie" "daemon included with flag" \
+    && assert_contains "$OUTPUT" "WARNING: --include-telemetry-daemons" "strong warning"; then
+    pass
+fi
+
+# 21. Without --snap, Snap is never touched.
+begin_test "snap: untouched without --snap"
+echo "some-pkg" > "${CONFIG_DIR_TEST}/ubuntu_bloat.list"
+set_installed some-pkg ubuntu-desktop
+set_snaps firefox thunderbird snap-store core22 snapd
+run_debloat_args $'y\n'
+if [[ $EXIT_CODE -eq 0 && ! -s "$MOCK_SNAP_LOG_FILE" ]]; then
+    pass
+else
+    fail "snap must not be invoked without --snap; snap log: $(snap_log)"
+fi
+
+# 22. --snap removes app snaps in order, records them, keeps snapd.
+begin_test "snap: --snap removes apps in order and records them"
+echo "some-pkg" > "${CONFIG_DIR_TEST}/ubuntu_bloat.list"
+set_installed some-pkg ubuntu-desktop
+set_snaps thunderbird firefox ubuntu-app-center core22 snapd some-user-snap
+run_debloat_args $'y\ny\n' --snap
+EXPECTED_ORDER="snap remove --purge ubuntu-app-center
+snap remove --purge firefox
+snap remove --purge thunderbird"
+ACTUAL_ORDER="$(grep 'snap remove' "$MOCK_SNAP_LOG_FILE")"
+if [[ $EXIT_CODE -eq 0 ]] \
+    && [[ "$ACTUAL_ORDER" == "$EXPECTED_ORDER" ]] \
+    && assert_contains "$(cat "${STATE_DIR_TEST}/last-removed.txt")" "# snap: firefox" "snap recorded" \
+    && assert_not_contains "$(apt_log)" "purge --assume-yes snapd" "snapd kept without flag"; then
+    pass
+else
+    fail "snap removal order/record wrong; snap log: $(snap_log)"
+fi
+
+# 23. --snap --dry-run only previews.
+begin_test "snap: --snap --dry-run removes no snaps"
+echo "some-pkg" > "${CONFIG_DIR_TEST}/ubuntu_bloat.list"
+set_installed some-pkg ubuntu-desktop
+set_snaps firefox snap-store core22 snapd
+run_debloat_args "" --snap --dry-run
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$OUTPUT" "Snap module preview" "snap preview shown" \
+    && assert_contains "$OUTPUT" "- firefox" "firefox in preview" \
+    && assert_not_contains "$(snap_log)" "remove" "no snap removal in dry-run"; then
+    pass
+fi
+
+# 24. --snap --remove-snapd removes bases last and purges snapd.
+begin_test "snap: --remove-snapd purges snapd after bases"
+set_installed ubuntu-desktop
+set_snaps firefox gtk-common-themes core22 bare snapd
+run_debloat_args $'y\n' --snap --remove-snapd
+LAST_SNAP_REMOVE="$(grep 'snap remove' "$MOCK_SNAP_LOG_FILE" | tail -n 1)"
+if [[ $EXIT_CODE -eq 0 ]] \
+    && [[ "$LAST_SNAP_REMOVE" == "snap remove --purge snapd" ]] \
+    && assert_contains "$(apt_log)" "apt-get purge --assume-yes snapd" "snapd package purged" \
+    && assert_contains "$(cat "${STATE_DIR_TEST}/last-removed.txt")" "# snap: firefox" "snap recorded"; then
+    pass
+else
+    fail "snapd removal wrong; snap log: $(snap_log) apt log: $(apt_log)"
+fi
+
+# 25. --remove-snapd refuses to strand unknown user snaps.
+begin_test "snap: unknown snaps block the snapd purge"
+set_installed ubuntu-desktop
+set_snaps firefox core22 snapd my-own-snap
+run_debloat_args $'y\n' --snap --remove-snapd
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$OUTPUT" "snapd will NOT be purged" "refusal explained" \
+    && assert_not_contains "$(apt_log)" "purge --assume-yes snapd" "snapd not purged" \
+    && assert_contains "$(snap_log)" "snap remove --purge firefox" "app snaps still removed"; then
+    pass
+fi
+
+# 26. Revert reinstalls recorded snaps via snap install.
+begin_test "revert: recorded snaps reinstalled via snap"
+cat > "${STATE_DIR_TEST}/last-removed.txt" <<'EOF'
+# ubuntu-debloater removal record
+# distro: Ubuntu
+pkg-a
+# snap: firefox
+EOF
+set_installed ubuntu-desktop
+set_snaps core22 snapd
+run_revert $'y\n'
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$(apt_log)" "apt-get install --assume-yes pkg-a" "deb reinstalled" \
+    && assert_contains "$(snap_log)" "snap install firefox" "snap reinstalled"; then
+    pass
+fi
+
 
 echo ""
 echo "${TESTS_RUN} tests, $((TESTS_RUN - TESTS_FAILED)) passed, ${TESTS_FAILED} failed"
