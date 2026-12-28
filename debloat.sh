@@ -1,208 +1,164 @@
 #!/bin/bash
 # debloat.sh
 # Main script to remove bloatware from Ubuntu and its derivatives.
+#
+# Safety flow:
+#   1. Detect the distro/flavor and read the package lists
+#      (distro list + config/common_bloat.list, de-duplicated).
+#   2. Drop protected packages and packages that are not installed.
+#   3. Simulate the removal with 'apt-get -s purge' and show EVERYTHING that
+#      would be removed, including dependencies and desktop meta-packages.
+#   4. Only remove after the user confirms that exact list.
+#   5. Record what was actually removed so scripts/revert_debloat.sh can
+#      reinstall exactly those packages.
+#   6. Autoremove is simulated and confirmed separately, never run blindly.
+#
+# Environment variables (mainly for tests/advanced use) are documented in
+# scripts/functions.sh. UBUNTU_DEBLOATER_CONFIG_DIR overrides the config
+# directory (default: config/ next to this script).
 
-# --- Configuration and Setup ---
-
-# Exit immediately if a command exits with a non-zero status.
-# Treat unset variables as an error when substituting.
-# Exit if any command in a pipeline fails.
 set -euo pipefail
 
-# Define base directory (where debloat.sh is located)
 BASE_DIR="$(dirname "$(readlink -f "$0")")"
-CONFIG_DIR="${BASE_DIR}/config"
+CONFIG_DIR="${UBUNTU_DEBLOATER_CONFIG_DIR:-${BASE_DIR}/config}"
 SCRIPTS_DIR="${BASE_DIR}/scripts"
 
-# --- Common functions (normally in functions.sh, included here for single-file completeness) ---
-# In a real setup, you would source this file: source "${SCRIPTS_DIR}/functions.sh"
-
-# Function to log informational messages
-log_info() {
-    echo "[INFO] $1"
-}
-
-# Function to log error messages
-log_error() {
-    echo "[ERROR] $1" >&2
+if [[ ! -f "${SCRIPTS_DIR}/functions.sh" ]]; then
+    echo "[ERROR] ${SCRIPTS_DIR}/functions.sh not found." >&2
+    echo "[ERROR] debloat.sh needs the full ubuntu-debloater tree (config/ and scripts/)." >&2
+    echo "[ERROR] Clone the repository or run install.sh instead of copying debloat.sh alone." >&2
     exit 1
-}
-
-# Function to display a message to the user
-display_message() {
-    echo ""
-    echo "----------------------------------------------------"
-    echo "$1"
-    echo "----------------------------------------------------"
-    echo ""
-}
-
-# Function to confirm an action with the user
-confirm_action() {
-    read -rp "$1 (y/N): " response
-    case "$response" in
-        [yY][eE][sS]|[yY])
-            true
-            ;;
-        *)
-            false
-            ;;
-    esac
-}
-
-# Function to detect the Linux distribution
-detect_distro() {
-    if [ -f "/etc/os-release" ]; then
-        . /etc/os-release
-        DISTRO_ID="$ID"
-        DISTRO_LIKE="$ID_LIKE"
-        DISTRO_VERSION_ID="$VERSION_ID"
-
-        case "$DISTRO_ID" in
-            ubuntu)
-                # Differentiate between Ubuntu and its flavors by checking desktop environment or other indicators if needed
-                # For simplicity, we'll just return "Ubuntu" for now.
-                echo "Ubuntu"
-                ;;
-            kubuntu)
-                echo "Kubuntu"
-                ;;
-            xubuntu)
-                echo "Xubuntu"
-                ;;
-            lubuntu)
-                echo "Lubuntu"
-                ;;
-            linuxmint)
-                echo "Linux Mint"
-                ;;
-            *)
-                if [[ "$DISTRO_LIKE" == *"ubuntu"* ]]; then
-                    echo "Ubuntu" # Treat Ubuntu-like as Ubuntu
-                else
-                    log_error "Unsupported distribution: $DISTRO_ID. This debloater supports Ubuntu and its derivatives."
-                fi
-                ;;
-        esac
-    else
-        log_error "Could not detect distribution. /etc/os-release not found."
-    fi
-}
-
-# Function to check if a command exists
-command_exists() {
-    command -v "$1" >/dev/null 2>&1
-}
-
-# --- End of common functions ---
-
-
-# Ensure apt is available
-if ! command_exists apt; then
-    log_error "APT package manager not found. This script requires APT."
 fi
+# shellcheck source=scripts/functions.sh
+source "${SCRIPTS_DIR}/functions.sh"
 
-# --- Main Script Logic ---
+command_exists apt-get || log_error "apt-get not found. This script requires APT."
+command_exists dpkg-query || log_error "dpkg-query not found. This script requires dpkg."
 
 log_info "Starting Ubuntu Debloater..."
 
-# Detect distribution
-DISTRO=$(detect_distro)
-log_info "Detected distribution: $DISTRO"
-
-PACKAGE_LIST_FILE=""
+DISTRO="$(detect_distro)" || exit 1
+log_info "Detected distribution: ${DISTRO}"
 
 case "$DISTRO" in
-    "Ubuntu")
-        PACKAGE_LIST_FILE="${CONFIG_DIR}/ubuntu_bloat.list"
-        ;;
-    "Kubuntu")
-        PACKAGE_LIST_FILE="${CONFIG_DIR}/kubuntu_bloat.list"
-        ;;
-    "Xubuntu")
-        PACKAGE_LIST_FILE="${CONFIG_DIR}/xubuntu_bloat.list"
-        ;;
-    "Lubuntu")
-        PACKAGE_LIST_FILE="${CONFIG_DIR}/lubuntu_bloat.list"
-        ;;
-    "Linux Mint")
-        PACKAGE_LIST_FILE="${CONFIG_DIR}/mint_bloat.list"
-        ;;
-    *)
-        log_error "No specific package list found for $DISTRO. Exiting."
-        ;;
+    "Ubuntu")     DISTRO_LIST="${CONFIG_DIR}/ubuntu_bloat.list" ;;
+    "Kubuntu")    DISTRO_LIST="${CONFIG_DIR}/kubuntu_bloat.list" ;;
+    "Xubuntu")    DISTRO_LIST="${CONFIG_DIR}/xubuntu_bloat.list" ;;
+    "Lubuntu")    DISTRO_LIST="${CONFIG_DIR}/lubuntu_bloat.list" ;;
+    "Linux Mint") DISTRO_LIST="${CONFIG_DIR}/mint_bloat.list" ;;
+    *) log_error "No specific package list found for ${DISTRO}. Exiting." ;;
 esac
+COMMON_LIST="${CONFIG_DIR}/common_bloat.list"
 
-# Check if the package list file exists
-if [ ! -f "$PACKAGE_LIST_FILE" ]; then
-    log_error "Package list file not found: $PACKAGE_LIST_FILE. Please ensure it exists."
+[[ -f "$DISTRO_LIST" ]] || log_error "Package list file not found: ${DISTRO_LIST}. Please ensure it exists."
+
+# --- Build the candidate list: distro list + common list, de-duplicated -----
+declare -A SEEN=()
+CANDIDATES=()
+SKIPPED_PROTECTED=()
+NOT_INSTALLED=()
+
+collect_from_list() {
+    local list_file="$1" pkg
+    while IFS= read -r pkg; do
+        [[ -n "${SEEN[$pkg]:-}" ]] && continue
+        SEEN["$pkg"]=1
+        if is_protected_package "$pkg"; then
+            SKIPPED_PROTECTED+=("$pkg")
+        elif is_package_installed "$pkg"; then
+            CANDIDATES+=("$pkg")
+        else
+            NOT_INSTALLED+=("$pkg")
+        fi
+    done < <(parse_package_list "$list_file")
+}
+
+collect_from_list "$DISTRO_LIST"
+if [[ -f "$COMMON_LIST" ]]; then
+    collect_from_list "$COMMON_LIST"
+else
+    log_warn "Common package list not found (${COMMON_LIST}); using only the ${DISTRO} list."
 fi
 
-# Read packages into an array, filtering out empty lines and comments
-mapfile -t PACKAGES_TO_REMOVE < <(grep -vE '^\s*#|^\s*$' "$PACKAGE_LIST_FILE")
+if [[ ${#SKIPPED_PROTECTED[@]} -gt 0 ]]; then
+    log_warn "Skipping protected package(s) that are never removed directly: ${SKIPPED_PROTECTED[*]}"
+fi
+if [[ ${#NOT_INSTALLED[@]} -gt 0 ]]; then
+    log_info "Not installed, skipping: ${NOT_INSTALLED[*]}"
+fi
 
-if [ ${#PACKAGES_TO_REMOVE[@]} -eq 0 ]; then
-    display_message "No packages to remove listed in $PACKAGE_LIST_FILE. Exiting."
+if [[ ${#CANDIDATES[@]} -eq 0 ]]; then
+    display_message "No installed packages from the ${DISTRO} list to remove. Nothing to do."
     exit 0
 fi
 
-display_message "The following packages are suggested for removal on $DISTRO:"
-for pkg in "${PACKAGES_TO_REMOVE[@]}"; do
+display_message "Packages suggested for removal on ${DISTRO}:"
+for pkg in "${CANDIDATES[@]}"; do
     echo "- $pkg"
 done
 
-echo ""
+# --- Simulate first: show everything apt would remove -----------------------
+log_info "Simulating removal (apt-get -s purge) to show the full impact..."
+SIMULATION="$(simulate_removal purge "${CANDIDATES[@]}")" \
+    || log_error "Removal simulation failed. Nothing was removed; please check the output above."
+
+REMOVAL_SET=()
+if [[ -n "$SIMULATION" ]]; then
+    mapfile -t REMOVAL_SET <<< "$SIMULATION"
+fi
+if [[ ${#REMOVAL_SET[@]} -eq 0 ]]; then
+    # Should not happen for installed packages, but never guess: fall back to
+    # the candidate list so the user still confirms an explicit set.
+    REMOVAL_SET=("${CANDIDATES[@]}")
+fi
+
+display_message "Simulation result: apt would remove these ${#REMOVAL_SET[@]} package(s) in total:"
+for pkg in "${REMOVAL_SET[@]}"; do
+    echo "- $pkg"
+done
+warn_if_metapackage "${REMOVAL_SET[@]}"
+
 if ! confirm_action "Do you want to proceed with removing these packages?"; then
-    log_info "Debloating cancelled by user."
+    log_info "Debloating cancelled by user. Nothing was removed."
     exit 0
 fi
 
-display_message "Attempting to remove selected packages..."
+# --- Remove, then record what actually went away ----------------------------
+STATE_DIR="$(resolve_state_dir)"
+RECORD_FILE="${STATE_DIR}/last-removed.txt"
+LOG_FILE="${STATE_DIR}/debloat.log"
+log_event "$LOG_FILE" "debloat started: distro=${DISTRO} candidates=${CANDIDATES[*]}"
 
-# Filter out packages that are not currently installed to avoid errors
-INSTALLED_PACKAGES=()
-for pkg in "${PACKAGES_TO_REMOVE[@]}"; do
-    if dpkg -s "$pkg" &> /dev/null; then
-        INSTALLED_PACKAGES+=("$pkg")
-    else
-        log_info "Package '$pkg' is not installed, skipping."
-    fi
+display_message "Removing selected packages..."
+PURGE_OK=1
+if ! sudo apt-get purge --assume-yes "${CANDIDATES[@]}"; then
+    PURGE_OK=0
+    log_warn "Package removal reported errors. Please check the output above."
+fi
+
+ACTUALLY_REMOVED=()
+for pkg in "${REMOVAL_SET[@]}"; do
+    is_package_installed "$pkg" || ACTUALLY_REMOVED+=("$pkg")
 done
 
-if [ ${#INSTALLED_PACKAGES[@]} -eq 0 ]; then
-    display_message "No installed packages found from the list to remove. Nothing to do."
+if [[ ${#ACTUALLY_REMOVED[@]} -gt 0 ]]; then
+    write_removal_record "$RECORD_FILE" "$DISTRO" "${ACTUALLY_REMOVED[@]}"
+    log_info "Recorded ${#ACTUALLY_REMOVED[@]} removed package(s) in ${RECORD_FILE}"
+    log_info "To undo, run: sudo ${SCRIPTS_DIR}/revert_debloat.sh"
+    log_event "$LOG_FILE" "removed: ${ACTUALLY_REMOVED[*]}"
 else
-    log_info "Removing installed packages: ${INSTALLED_PACKAGES[*]}"
-    # Using 'apt-get purge' to remove packages and their configuration files
-    # Using --assume-yes to avoid prompts within the loop, as confirmation was already given.
-    if ! sudo apt-get purge --assume-yes "${INSTALLED_PACKAGES[@]}"; then
-        log_error "Failed to remove some packages. Please check the output above for errors."
-    else
-        log_info "Package removal completed successfully."
-    fi
+    log_warn "No packages were actually removed."
+    log_event "$LOG_FILE" "removed: (none)"
 fi
 
-
-# --- Post-Removal Cleanup ---
-display_message "Performing post-removal cleanup..."
-
-# Cleanup operations (normally in cleanup_after_removal.sh, included here for single-file completeness)
-log_info "Running 'sudo apt autoremove --purge' to remove unused dependencies..."
-if ! sudo apt-get autoremove --purge --assume-yes; then
-    log_error "Autoremove failed. Please check for errors."
-else
-    log_info "Autoremove completed."
+if [[ "$PURGE_OK" -ne 1 ]]; then
+    log_error "Removal did not complete cleanly; skipping cleanup. See ${LOG_FILE}."
 fi
+log_info "Package removal completed successfully."
 
-log_info "Running 'sudo apt autoclean' to clear local package cache..."
-if ! sudo apt-get autoclean --assume-yes; then
-    log_error "Autoclean failed. Please check for errors."
-else
-    log_info "Autoclean completed."
-fi
-
-log_info "Cleanup operations finished."
-# --- End of Post-Removal Cleanup ---
+# --- Cleanup: autoremove is simulated and confirmed separately --------------
+run_cleanup "$RECORD_FILE" "$LOG_FILE"
 
 display_message "Debloating process completed!"
 log_info "Your system should now be leaner. Consider restarting for full effect."
+log_event "$LOG_FILE" "debloat finished"
