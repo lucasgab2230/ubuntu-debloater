@@ -6,6 +6,11 @@
 # removal record there is nothing safe to reinstall, so it explains that
 # and exits without installing anything.
 #
+# Snaps removed via 'debloat.sh --snap' are recorded in the same file as
+# "# snap: <name>" lines; they are reinstalled with 'snap install' when
+# snapd is still present, and reported clearly when it is not (snaps cannot
+# be reinstalled through apt).
+#
 # This is a safety net, not a full system restore: configuration files that
 # were purged are not recovered. Always keep a real backup/snapshot too.
 
@@ -42,7 +47,12 @@ while IFS= read -r pkg; do
     RECORDED+=("$pkg")
 done < <(parse_package_list "$RECORD_FILE")
 
-if [[ ${#RECORDED[@]} -eq 0 ]]; then
+RECORDED_SNAPS=()
+while IFS= read -r snap; do
+    [[ -n "$snap" ]] && RECORDED_SNAPS+=("$snap")
+done < <(parse_snap_record "$RECORD_FILE")
+
+if [[ ${#RECORDED[@]} -eq 0 && ${#RECORDED_SNAPS[@]} -eq 0 ]]; then
     log_warn "Removal record ${RECORD_FILE} contains no packages. Nothing to reinstall."
     exit 1
 fi
@@ -56,43 +66,81 @@ for pkg in "${RECORDED[@]}"; do
     fi
 done
 
-if [[ ${#MISSING[@]} -eq 0 ]]; then
+if [[ ${#MISSING[@]} -eq 0 && ${#RECORDED_SNAPS[@]} -eq 0 ]]; then
     display_message "All recorded packages are already installed. Nothing to do."
     exit 0
 fi
 
-display_message "These ${#MISSING[@]} recorded package(s) will be reinstalled:"
-for pkg in "${MISSING[@]}"; do
-    echo "- $pkg"
-done
+if [[ ${#MISSING[@]} -gt 0 ]]; then
+    display_message "These ${#MISSING[@]} recorded package(s) will be reinstalled:"
+    for pkg in "${MISSING[@]}"; do
+        echo "- $pkg"
+    done
+fi
+if [[ ${#RECORDED_SNAPS[@]} -gt 0 ]]; then
+    display_message "These ${#RECORDED_SNAPS[@]} recorded snap(s) will be reinstalled with 'snap install':"
+    for snap in "${RECORDED_SNAPS[@]}"; do
+        echo "- $snap (snap)"
+    done
+    if ! command_exists snap; then
+        log_warn "The 'snap' command was not found (snapd was probably purged too)."
+        log_warn "Snaps cannot be reinstalled through apt; reinstall snapd first if"
+        log_warn "you want them back. The record will be kept so you can retry."
+    fi
+fi
 
 if ! confirm_action "Proceed with reinstalling these packages?"; then
     log_info "Reversion cancelled by user. Nothing was installed."
     exit 0
 fi
 
-log_info "Updating package lists (apt-get update)..."
-sudo apt-get update || log_warn "apt-get update reported errors; trying to install anyway."
+if [[ ${#MISSING[@]} -gt 0 ]]; then
+    log_info "Updating package lists (apt-get update)..."
+    sudo apt-get update || log_warn "apt-get update reported errors; trying to install anyway."
 
-log_info "Reinstalling: ${MISSING[*]}"
-if sudo apt-get install --assume-yes "${MISSING[@]}"; then
-    log_info "Package reinstallation completed successfully."
-else
-    # One unavailable package should not block the rest: retry individually
-    # and report exactly which ones could not be reinstalled.
-    log_warn "Bulk install failed; retrying package by package..."
-    FAILED=()
-    for pkg in "${MISSING[@]}"; do
-        if ! sudo apt-get install --assume-yes "$pkg"; then
-            FAILED+=("$pkg")
+    log_info "Reinstalling: ${MISSING[*]}"
+    if sudo apt-get install --assume-yes "${MISSING[@]}"; then
+        log_info "Package reinstallation completed successfully."
+    else
+        # One unavailable package should not block the rest: retry individually
+        # and report exactly which ones could not be reinstalled.
+        log_warn "Bulk install failed; retrying package by package..."
+        FAILED=()
+        for pkg in "${MISSING[@]}"; do
+            if ! sudo apt-get install --assume-yes "$pkg"; then
+                FAILED+=("$pkg")
+            fi
+        done
+        if [[ ${#FAILED[@]} -gt 0 ]]; then
+            log_warn "Could not reinstall: ${FAILED[*]}"
+            log_warn "They may no longer exist in your Ubuntu release. The record was kept at ${RECORD_FILE}."
+            exit 1
         fi
-    done
-    if [[ ${#FAILED[@]} -gt 0 ]]; then
-        log_warn "Could not reinstall: ${FAILED[*]}"
-        log_warn "They may no longer exist in your Ubuntu release. The record was kept at ${RECORD_FILE}."
+        log_info "Package reinstallation completed successfully."
+    fi
+
+fi
+
+if [[ ${#RECORDED_SNAPS[@]} -gt 0 ]]; then
+    if ! command_exists snap; then
+        log_warn "Recorded snaps were NOT reinstalled (no snap command): ${RECORDED_SNAPS[*]}"
+        log_warn "The record was kept at ${RECORD_FILE} so you can retry after"
+        log_warn "reinstalling snapd (already-restored .deb packages are skipped)."
         exit 1
     fi
-    log_info "Package reinstallation completed successfully."
+    FAILED_SNAPS=()
+    for snap in "${RECORDED_SNAPS[@]}"; do
+        log_info "Reinstalling snap: ${snap}"
+        if ! sudo snap install "$snap"; then
+            FAILED_SNAPS+=("$snap")
+        fi
+    done
+    if [[ ${#FAILED_SNAPS[@]} -gt 0 ]]; then
+        log_warn "Could not reinstall snap(s): ${FAILED_SNAPS[*]}"
+        log_warn "The record was kept at ${RECORD_FILE} so you can retry."
+        exit 1
+    fi
+    log_info "Snap reinstallation completed successfully."
 fi
 
 # Archive the record so a second run does not reinstall the same set again.

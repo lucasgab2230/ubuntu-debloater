@@ -24,14 +24,19 @@ Each package list file is a plain text file with a very simple structure:
 - **One package name per line:** Each line should contain the exact name of a package you wish to remove.
 - **Comments:** Lines starting with a `#` symbol are treated as comments and are ignored by the script, and inline comments after a package name (`package-name # why`) are stripped before the name is used. Invalid lines (not a valid Debian package name) are reported with a warning and skipped. Protected essential packages (accessibility, `apt`/`dpkg`/`systemd`, desktop meta-packages, ...) are also skipped with a warning, even if listed.
 - **Blank lines:** Empty lines are also ignored.
+- **Categories:** A `# category: <name>` marker line assigns every package below it (until the next marker) to that category. Valid categories are `games`, `office`, `media`, `communication`, `telemetry` and `system` (the default before any marker). Categories power `--category`, `--profile light` (games + telemetry + media) and the `--list` view. Unknown category names are reported and ignored.
+- **Telemetry:** Usage-statistics packages such as `popularity-contest` live in the `telemetry` category. The crash-reporting daemons (`whoopsie`, `apport`, `apport-gtk`, `ubuntu-report`) are intentionally **not** in the lists: they are protected packages and are only targeted when the user explicitly passes `--include-telemetry-daemons`.
 
 **Example:**
 
 ```
-# This is a comment about the following package.
+# category: office
 libreoffice-writer
-# Another package to remove
-thunderbird
+
+# category: communication
+thunderbird # Email client
+
+# category: games
 gnome-mahjongg # This is a game
 ```
 

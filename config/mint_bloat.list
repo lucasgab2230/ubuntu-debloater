@@ -3,12 +3,15 @@
 # Each package name should be on a new line.
 # Lines starting with '#' are comments and will be ignored by the script.
 # Inline comments after a package name are also allowed:  package-name # why
+# Packages are grouped by '# category: <name>' markers (games, office, media,
+# communication, telemetry, system) used by --category/--profile/--list.
 #
 # WARNING: Removing system packages can have unintended consequences.
 # Review this list carefully before running the debloater script.
 # If you are unsure about a package, it's safer to leave it commented out or remove it from the list.
 
 # --- Games ---
+# category: games
 gnome-mahjongg # GNOME games that might be included
 gnome-mines
 gnome-sudoku
