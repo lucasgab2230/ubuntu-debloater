@@ -1,204 +1,103 @@
 #!/bin/bash
 # scripts/revert_debloat.sh
-# Script to attempt to revert common changes made by the Ubuntu Debloater.
-# This script aims to reinstall packages that are frequently removed as bloatware,
-# offering a potential safety net if essential functionality was inadvertently lost.
+# Reinstall exactly the packages that debloat.sh recorded as removed
+# (last-removed.txt in the state directory, by default
+# /var/lib/ubuntu-debloater). It deliberately does NOT guess: with no
+# removal record there is nothing safe to reinstall, so it explains that
+# and exits without installing anything.
+#
+# This is a safety net, not a full system restore: configuration files that
+# were purged are not recovered. Always keep a real backup/snapshot too.
 
-# WARNING: This script is EXPERIMENTAL.
-# It does NOT guarantee a full restoration of your system to its previous state.
-# It only attempts to reinstall a predefined list of commonly removed packages.
-# Always have a full system backup before performing any debloating or reverting actions.
-
-# Exit immediately if a command exits with a non-zero status.
 set -euo pipefail
 
-# --- Common functions (for logging and user interaction) ---
-# Assuming these functions are either sourced from functions.sh or defined here for standalone use.
-# For this complete block, we'll include them.
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 
-log_info() {
-    echo "[INFO] $1"
-}
+if [[ ! -f "${SCRIPT_DIR}/functions.sh" ]]; then
+    echo "[ERROR] ${SCRIPT_DIR}/functions.sh not found; this script needs the full ubuntu-debloater tree." >&2
+    exit 1
+fi
+# shellcheck source=functions.sh
+source "${SCRIPT_DIR}/functions.sh"
 
-log_error() {
-    echo "[ERROR] $1" >&2
-    exit 1 # Exit on error for this script
-}
+command_exists apt-get || log_error "apt-get not found. This script requires APT."
+command_exists dpkg-query || log_error "dpkg-query not found. This script requires dpkg."
 
-display_message() {
-    echo ""
-    echo "----------------------------------------------------"
-    echo "$1"
-    echo "----------------------------------------------------"
-    echo ""
-}
+display_message "Revert Ubuntu Debloater"
 
-confirm_action() {
-    read -rp "$1 (y/N): " response
-    case "$response" in
-        [yY][eE][sS]|[yY])
-            true
-            ;;
-        *)
-            false
-            ;;
-    esac
-}
+RECORD_FILE=""
+if ! RECORD_FILE="$(find_removal_record)"; then
+    log_warn "No removal record found (looked in ${UBUNTU_DEBLOATER_STATE_DIR:-/var/lib/ubuntu-debloater} and ~/.local/state/ubuntu-debloater)."
+    log_warn "debloat.sh writes last-removed.txt when it removes packages; without that"
+    log_warn "record this script cannot know what to reinstall, so it will not guess"
+    log_warn "and nothing was installed."
+    log_warn "If the record is somewhere else, point to it with:"
+    log_warn "  sudo UBUNTU_DEBLOATER_STATE_DIR=/path/to/state ./scripts/revert_debloat.sh"
+    exit 1
+fi
+log_info "Using removal record: ${RECORD_FILE}"
 
-command_exists() {
-    command -v "$1" >/dev/null 2>&1
-}
+RECORDED=()
+while IFS= read -r pkg; do
+    RECORDED+=("$pkg")
+done < <(parse_package_list "$RECORD_FILE")
 
-# Ensure apt is available
-if ! command_exists apt; then
-    log_error "APT package manager not found. This script requires APT."
+if [[ ${#RECORDED[@]} -eq 0 ]]; then
+    log_warn "Removal record ${RECORD_FILE} contains no packages. Nothing to reinstall."
+    exit 1
 fi
 
-# --- List of commonly removed packages to reinstall ---
-# This list should include packages that are often removed by debloaters
-# and might be desired back by users. It's a general "restore" list.
-PACKAGES_TO_REINSTALL=(
-    # Office Suite
-    libreoffice-writer
-    libreoffice-calc
-    libreoffice-impress
-    libreoffice-draw
-    libreoffice-math
-    libreoffice-base
-    libreoffice-gnome # For GNOME integration
-    libreoffice-kde   # For KDE integration
-    libreoffice-gtk3  # For GTK3 integration
-    thunderbird       # Email client
-
-    # Multimedia & Graphics
-    rhythmbox         # GNOME music player
-    totem             # GNOME video player
-    shotwell          # Photo manager
-    cheese            # Webcam application
-    gnome-characters  # Character map
-    simple-scan       # Document scanner
-    gwenview          # KDE image viewer
-    dragonplayer      # KDE video player
-    parole            # XFCE media player
-    ristretto         # XFCE image viewer
-    xfburn            # XFCE CD/DVD burning
-
-    # Internet & Communication
-    remmina
-    remmina-plugin-vnc
-    remmina-plugin-secret
-    remmina-plugin-rdp
-    pidgin            # Instant messaging client
-    hexchat           # IRC client (Linux Mint)
-    transmission-gtk  # BitTorrent client (Linux Mint/Ubuntu)
-    transmission-qt   # BitTorrent client (Lubuntu)
-    qBittorrent       # BitTorrent client (Lubuntu)
-    konversation      # KDE IRC client
-    kdeconnect        # KDE phone integration
-    kmail             # KDE email client
-    korganizer        # KDE calendar
-    kaddressbook      # KDE address book
-
-    # Games
-    gnome-mahjongg
-    gnome-mines
-    gnome-sudoku
-    aisleriot
-    quadrapassel
-    hitori
-    lightsoff
-    swell-foop
-    kmahjongg         # KDE games
-    kmines
-    ksudoku
-    kpat
-    kblocks
-
-    # System Utilities & Desktop Environment Components
-    gnome-disk-utility  # Disk Usage Analyzer
-    gnome-system-monitor # System Monitor
-    gnome-todo          # GNOME To Do app
-    yelp                # Help documentation viewer
-    apport              # Crash reporting
-    apport-gtk
-    whoopsie            # Crash submission daemon
-    popularity-contest  # Usage statistics
-    timeshift           # System restore tool (Linux Mint - highly recommended to keep)
-    discover            # Software Center (KDE Plasma)
-    plasma-discover-backend-flatpak
-    plasma-discover-backend-snap
-    plasma-discover-backend-fwupd
-    xfce4-taskmanager   # XFCE Task Manager
-    xfce4-screenshooter # XFCE Screenshot tool
-    orage               # XFCE Calendar
-    xviewer             # Linux Mint Image Viewer
-    xreader             # Linux Mint Document Viewer
-    xed                 # Linux Mint Text Editor
-    xplayer             # Linux Mint Media Player
-    hypnotix            # Linux Mint IPTV player
-    drawing             # Linux Mint simple drawing app
-    webapp-manager      # Linux Mint web app creator
-    mintreport          # Linux Mint system reports
-    mintstick           # Linux Mint USB formatter
-    qlipper             # Lubuntu clipboard manager
-    lximage-qt          # Lubuntu image viewer/editor
-    galculator          # Lubuntu calculator
-    leafpad             # Lubuntu text editor
-
-    # Accessibility
-    gnome-orca
-    orca
-    brltty
-    speech-dispatcher
-    speech-dispatcher-audio-plugins
-    speech-dispatcher-espeak-ng
-
-    # Other
-    example-content     # Example documents/pictures
-)
-
-# --- Main Script Logic ---
-
-display_message "Starting Revert Debloater (EXPERIMENTAL)..."
-log_info "This script will attempt to reinstall commonly removed packages."
-log_info "It does NOT guarantee a full system restoration."
-
-echo ""
-if ! confirm_action "Do you understand the experimental nature and wish to proceed with reinstalling packages?"; then
-    log_info "Reversion cancelled by user."
-    exit 0
-fi
-
-display_message "Attempting to reinstall selected packages..."
-
-# Filter out packages that are already installed to avoid unnecessary operations
-# and only attempt to install those that are missing.
-MISSING_PACKAGES=()
-for pkg in "${PACKAGES_TO_REINSTALL[@]}"; do
-    if ! dpkg -s "$pkg" &> /dev/null; then
-        MISSING_PACKAGES+=("$pkg")
+MISSING=()
+for pkg in "${RECORDED[@]}"; do
+    if is_package_installed "$pkg"; then
+        log_info "Package '${pkg}' is already installed, skipping."
     else
-        log_info "Package '$pkg' is already installed, skipping reinstallation."
+        MISSING+=("$pkg")
     fi
 done
 
-if [ ${#MISSING_PACKAGES[@]} -eq 0 ]; then
-    display_message "All selected packages are already installed. Nothing to reinstall."
-    log_info "Reversion process completed (no action taken as packages were present)."
+if [[ ${#MISSING[@]} -eq 0 ]]; then
+    display_message "All recorded packages are already installed. Nothing to do."
     exit 0
 fi
 
-log_info "Packages to be reinstalled: ${MISSING_PACKAGES[*]}"
+display_message "These ${#MISSING[@]} recorded package(s) will be reinstalled:"
+for pkg in "${MISSING[@]}"; do
+    echo "- $pkg"
+done
 
-# Reinstall packages
-# Using 'apt-get install' to reinstall packages
-# Using --assume-yes to avoid prompts
-if ! sudo apt-get install --assume-yes "${MISSING_PACKAGES[@]}"; then
-    log_error "Failed to reinstall some packages. Please check the output above for errors."
-    log_info "Reversion process completed with errors."
-else
-    log_info "Package reinstallation completed successfully."
-    log_info "Reversion process completed!"
-    log_info "Consider running 'sudo apt autoremove --purge' and 'sudo apt autoclean' afterwards."
-    log_info "A system restart might be beneficial for full effect."
+if ! confirm_action "Proceed with reinstalling these packages?"; then
+    log_info "Reversion cancelled by user. Nothing was installed."
+    exit 0
 fi
+
+log_info "Updating package lists (apt-get update)..."
+sudo apt-get update || log_warn "apt-get update reported errors; trying to install anyway."
+
+log_info "Reinstalling: ${MISSING[*]}"
+if sudo apt-get install --assume-yes "${MISSING[@]}"; then
+    log_info "Package reinstallation completed successfully."
+else
+    # One unavailable package should not block the rest: retry individually
+    # and report exactly which ones could not be reinstalled.
+    log_warn "Bulk install failed; retrying package by package..."
+    FAILED=()
+    for pkg in "${MISSING[@]}"; do
+        if ! sudo apt-get install --assume-yes "$pkg"; then
+            FAILED+=("$pkg")
+        fi
+    done
+    if [[ ${#FAILED[@]} -gt 0 ]]; then
+        log_warn "Could not reinstall: ${FAILED[*]}"
+        log_warn "They may no longer exist in your Ubuntu release. The record was kept at ${RECORD_FILE}."
+        exit 1
+    fi
+    log_info "Package reinstallation completed successfully."
+fi
+
+# Archive the record so a second run does not reinstall the same set again.
+ARCHIVED_RECORD="${RECORD_FILE%.txt}.reverted.txt"
+if mv "$RECORD_FILE" "$ARCHIVED_RECORD" 2>/dev/null; then
+    log_info "Removal record archived as ${ARCHIVED_RECORD}"
+fi
+log_info "Consider restarting for full effect."
