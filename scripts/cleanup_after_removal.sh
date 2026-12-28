@@ -1,46 +1,32 @@
 #!/bin/bash
 # scripts/cleanup_after_removal.sh
-# Script to perform post-removal cleanup operations for the Ubuntu Debloater.
-# This script is designed to be called by debloat.sh after package removal.
+# Standalone post-removal cleanup: simulates 'apt-get autoremove --purge',
+# shows exactly what would be removed, asks for confirmation, and only then
+# runs it, followed by 'apt-get autoclean'.
+#
+# debloat.sh runs the same code (run_cleanup in scripts/functions.sh) at the
+# end of a debloat; this wrapper exists so the cleanup can also be run on
+# its own. Packages removed here are appended to the removal record when one
+# exists, so revert_debloat.sh can still undo them.
 
-# Exit immediately if a command exits with a non-zero status.
 set -euo pipefail
 
-# --- Common functions (for logging, assuming debloat.sh sources functions.sh) ---
-# In a real setup, debloat.sh would have already sourced functions.sh.
-# For this standalone script, we'll include minimal logging functions or assume
-# they are available if this script is called by debloat.sh.
-# For simplicity, we'll just use echo for output here.
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 
-log_info() {
-    echo "[INFO] $1"
-}
+if [[ ! -f "${SCRIPT_DIR}/functions.sh" ]]; then
+    echo "[ERROR] ${SCRIPT_DIR}/functions.sh not found; this script needs the full ubuntu-debloater tree." >&2
+    exit 1
+fi
+# shellcheck source=functions.sh
+source "${SCRIPT_DIR}/functions.sh"
 
-log_error() {
-    echo "[ERROR] $1" >&2
-    # This script is called by debloat.sh, so we might not want to exit here
-    # if debloat.sh handles errors, but for a standalone script, exiting is fine.
-    # For now, we'll let debloat.sh handle the overall exit status.
-}
+command_exists apt-get || log_error "apt-get not found. This script requires APT."
 
-# --- Main Cleanup Logic ---
-
-log_info "Starting post-removal cleanup operations..."
-
-# Remove unused dependencies and configuration files
-display_message "Running 'sudo apt autoremove --purge' to remove unused dependencies..."
-if ! sudo apt-get autoremove --purge --assume-yes; then
-    log_error "Autoremove failed. Please check for errors in the output above."
-else
-    log_info "Autoremove completed successfully."
+RECORD_FILE=""
+if FOUND_RECORD="$(find_removal_record)"; then
+    RECORD_FILE="$FOUND_RECORD"
+    log_info "Removal record: ${RECORD_FILE} (autoremoved packages will be appended to it)"
 fi
 
-# Clear the local package cache
-display_message "Running 'sudo apt autoclean' to clear local package cache..."
-if ! sudo apt-get autoclean --assume-yes; then
-    log_error "Autoclean failed. Please check for errors in the output above."
-else
-    log_info "Autoclean completed successfully."
-fi
-
-log_info "All cleanup operations finished."
+run_cleanup "$RECORD_FILE" ""
+log_info "Cleanup operations finished."
