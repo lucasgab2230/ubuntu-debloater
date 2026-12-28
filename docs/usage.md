@@ -41,14 +41,14 @@ Now you can run the debloater script. It will guide you through the process.
     sudo ./debloat.sh
     ```
 2.  **Follow the prompts:**
-    - The script will first detect your Linux distribution (e.g., Ubuntu, Kubuntu, Linux Mint).
-    - It will then read the appropriate package list from the `config/` directory based on your distribution.
-    - A list of packages suggested for removal will be displayed on your screen. **Carefully review this list!**
+    - The script will first detect your Linux distribution/flavor (e.g., Ubuntu, Kubuntu, Linux Mint). Ubuntu flavors are detected by their installed desktop meta-package, since they all report `ID=ubuntu`.
+    - It will then read the appropriate package list from the `config/` directory, plus `config/common_bloat.list`, skipping protected essential packages and packages that are not installed.
+    - It simulates the removal (`apt-get -s purge`) and displays **everything** that would be removed, including dependencies and any desktop meta-package (with a warning). **Carefully review this list!**
     - You will be asked for confirmation: `Do you want to proceed with removing these packages? (y/N):`
       - Type `y` (or `Y`) and press Enter to proceed with the removal.
-      - Type `n` (or `N`) and press Enter, or just press Enter, to cancel the operation.
-    - If you confirm, the script will proceed to remove the specified packages using `apt-get purge`.
-    - Finally, it will perform cleanup operations (`apt autoremove --purge` and `apt autoclean`) to remove unused dependencies and clear the package cache.
+      - Type `n` (or `N`) and press Enter, or just press Enter, to cancel the operation. Nothing is removed.
+    - If you confirm, the script removes the packages using `apt-get purge` and records exactly what was removed in `/var/lib/ubuntu-debloater/last-removed.txt` (log: `debloat.log` in the same directory; if that directory is not writable, a fallback under `~/.local/state/ubuntu-debloater/` is used and printed).
+    - Finally, cleanup: `autoremove` is simulated and its package list is shown for a **separate** confirmation before running, followed by `apt-get autoclean`.
 
 ## 5. After Debloating
 
@@ -65,15 +65,15 @@ The debloater uses `.list` files in the `config/` directory to determine which p
   - `config/xubuntu_bloat.list`
   - `config/lubuntu_bloat.list`
   - `config/mint_bloat.list`
-  - `config/common_bloat.list` (if used by `debloat.sh`)
+  - `config/common_bloat.list` (always merged with the distribution list, de-duplicated)
 - **Editing:** You can open these files with any text editor (e.g., `nano`, `gedit`, `kate`, `mousepad`) and add or remove package names.
   - Each package name should be on a new line.
-  - Lines starting with `#` are comments and will be ignored.
+  - Lines starting with `#` are comments and will be ignored; inline comments after a package name (`package-name # why`) are also allowed. Invalid lines are reported and skipped.
 - **Caution:** Only remove packages if you are absolutely certain you don't need them. Removing critical system packages can lead to instability or prevent your system from booting. Refer to `docs/package_lists_guide.md` for more details.
 
-## 7. Reverting Changes (Experimental)
+## 7. Reverting Changes
 
-If you find that essential functionality has been lost after debloating, you can try to use the experimental `revert_debloat.sh` script.
+If you find that essential functionality has been lost after debloating, `revert_debloat.sh` reinstalls exactly the packages recorded in `/var/lib/ubuntu-debloater/last-removed.txt` when `debloat.sh` removed them. If there is no removal record, it explains that and installs nothing instead of guessing.
 
 1.  **Navigate to the scripts directory:**
     ```bash
@@ -87,8 +87,8 @@ If you find that essential functionality has been lost after debloating, you can
     ```bash
     sudo ./revert_debloat.sh
     ```
-    This script will prompt you for confirmation before attempting to reinstall a predefined list of commonly removed packages.
+    This script lists the recorded packages, asks for confirmation, runs `apt-get update` and reinstalls only those packages.
 
-**Remember:** The `revert_debloat.sh` script is experimental and does not guarantee a full restoration. A system backup is always the safest option.
+**Remember:** Reverting reinstalls the recorded packages but does not recover purged configuration files, so it is not a full restoration. A system backup is always the safest option.
 
 For further details on package lists and troubleshooting, please check the other documents in the `docs/` directory.
