@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--optimize work|gaming|daily` (aliases `trabalho`, `jogos`, `diario`):
+  safe, reversible performance tweaks by usage profile — SSD TRIM timer,
+  journal size limit, per-profile swappiness and CPU governor, dirty-page
+  tuning for work, BBR/fq latency tuning for gaming, and optional extras
+  (GameMode, MangoHud, earlyoom, disabling Bluetooth/printing) that always
+  ask separately. Environment detection (VM, battery, SSD/HDD, RAM) skips
+  unsuitable tweaks; `--dry-run` shows the plan; `--revert-optimize` undoes
+  everything from the recorded backups. See `docs/optimize.md`.
+
 ## [2.0.0] - 2026-12-28
 
 The safety, CLI and showcase release: the debloater now shows exactly
