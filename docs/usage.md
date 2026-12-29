@@ -124,3 +124,20 @@ If you find that essential functionality has been lost after debloating, `revert
 **Remember:** Reverting reinstalls the recorded packages but does not recover purged configuration files, so it is not a full restoration. A system backup is always the safest option.
 
 For further details on package lists and troubleshooting, please check the other documents in the `docs/` directory.
+
+## Optimize by usage profile
+
+`--optimize` applies safe, reversible performance tweaks for how you use the
+computer, without removing any packages:
+
+```bash
+sudo ./debloat.sh --optimize work     # continuous work (alias: trabalho)
+sudo ./debloat.sh --optimize gaming   # games (alias: jogos)
+sudo ./debloat.sh --optimize daily    # everyday use (alias: diario)
+./debloat.sh --optimize gaming --dry-run   # preview the plan only
+sudo ./debloat.sh --revert-optimize   # undo the last optimization
+```
+
+Every change is explained before it is applied, optional extras always ask
+separately, and everything can be reverted. See
+[docs/optimize.md](optimize.md) for what each profile does.

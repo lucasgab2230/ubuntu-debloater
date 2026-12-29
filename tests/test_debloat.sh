@@ -132,7 +132,51 @@ esac
 exit 0
 MOCK
 
-chmod +x "${MOCK_BIN}/sudo" "${MOCK_BIN}/dpkg-query" "${MOCK_BIN}/apt-get" "${MOCK_BIN}/snap"
+cat > "${MOCK_BIN}/systemctl" <<'MOCK'
+#!/bin/bash
+echo "systemctl $*" >> "$MOCK_SYSTEMCTL_LOG_FILE"
+# MOCK_UNITS_FILE lines: "<unit> <enabled|disabled> <active|inactive>"
+unit_state() { grep "^$1 " "$MOCK_UNITS_FILE" 2>/dev/null | head -n 1; }
+set_unit() {
+    local unit="$1" enabled="$2" active="$3" tmp
+    tmp="$(mktemp)"
+    grep -v "^${unit} " "$MOCK_UNITS_FILE" > "$tmp" || true
+    echo "${unit} ${enabled} ${active}" >> "$tmp"
+    mv "$tmp" "$MOCK_UNITS_FILE"
+}
+case "${1:-}" in
+    list-unit-files)
+        unit="${@: -1}"
+        if unit_state "$unit" | grep -q .; then echo "$unit enabled"; fi
+        ;;
+    is-enabled) unit_state "$2" | awk '{print $2}' ;;
+    is-active) unit_state "$2" | awk '{print $3}' ;;
+    enable)
+        unit="${@: -1}"
+        active="$(unit_state "$unit" | awk '{print $3}')"
+        [[ "$*" == *"--now"* ]] && active="active"
+        set_unit "$unit" enabled "${active:-inactive}"
+        ;;
+    disable)
+        unit="${@: -1}"
+        active="$(unit_state "$unit" | awk '{print $3}')"
+        [[ "$*" == *"--now"* ]] && active="inactive"
+        set_unit "$unit" disabled "${active:-inactive}"
+        ;;
+    start) set_unit "$2" "$(unit_state "$2" | awk '{print $2}')" active ;;
+    stop) set_unit "$2" "$(unit_state "$2" | awk '{print $2}')" inactive ;;
+    restart) ;;
+esac
+exit 0
+MOCK
+
+cat > "${MOCK_BIN}/sysctl" <<'MOCK'
+#!/bin/bash
+echo "sysctl $*" >> "$MOCK_SYSTEMCTL_LOG_FILE"
+exit 0
+MOCK
+
+chmod +x "${MOCK_BIN}/sudo" "${MOCK_BIN}/dpkg-query" "${MOCK_BIN}/apt-get" "${MOCK_BIN}/snap" "${MOCK_BIN}/systemctl" "${MOCK_BIN}/sysctl"
 
 # --- Test harness ------------------------------------------------------------
 
@@ -163,6 +207,10 @@ EOF
     export MOCK_LOG_FILE="${SANDBOX}/apt.log"
     export MOCK_SNAP_INSTALLED_FILE="${SANDBOX}/snaps.txt"
     export MOCK_SNAP_LOG_FILE="${SANDBOX}/snap.log"
+    : > "${SANDBOX}/units.txt"
+    : > "${SANDBOX}/systemctl.log"
+    export MOCK_UNITS_FILE="${SANDBOX}/units.txt"
+    export MOCK_SYSTEMCTL_LOG_FILE="${SANDBOX}/systemctl.log"
     export MOCK_SIM_EXTRA=""
     export MOCK_AUTOREMOVE_PKG=""
     export UBUNTU_DEBLOATER_OS_RELEASE="${SANDBOX}/os-release"
@@ -170,6 +218,8 @@ EOF
     export UBUNTU_DEBLOATER_STATE_DIR="$STATE_DIR_TEST"
     export PATH="${MOCK_BIN}:${PATH}"
     unset XDG_CURRENT_DESKTOP || true
+    unset UBUNTU_DEBLOATER_ROOT UBUNTU_DEBLOATER_RAM_MB UBUNTU_DEBLOATER_IS_VM \
+        UBUNTU_DEBLOATER_HAS_BATTERY UBUNTU_DEBLOATER_HAS_SSD || true
 }
 
 set_installed() {
@@ -195,6 +245,33 @@ set_snaps() {
 }
 
 snap_log() { cat "$MOCK_SNAP_LOG_FILE"; }
+
+systemctl_log() { cat "$MOCK_SYSTEMCTL_LOG_FILE"; }
+
+# Fake system root for --optimize tests: cpufreq files, swappiness, meminfo.
+# Defaults: desktop, SSD, no battery, 16 GiB RAM, governors available.
+setup_optimize_root() {
+    ROOT_TEST="${SANDBOX}/root"
+    mkdir -p "${ROOT_TEST}/sys/devices/system/cpu/cpu0/cpufreq" \
+        "${ROOT_TEST}/sys/devices/system/cpu/cpu1/cpufreq" \
+        "${ROOT_TEST}/proc/sys/vm" "${ROOT_TEST}/etc"
+    echo "performance schedutil powersave" \
+        > "${ROOT_TEST}/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors"
+    echo "schedutil" > "${ROOT_TEST}/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+    echo "schedutil" > "${ROOT_TEST}/sys/devices/system/cpu/cpu1/cpufreq/scaling_governor"
+    echo "60" > "${ROOT_TEST}/proc/sys/vm/swappiness"
+    export UBUNTU_DEBLOATER_ROOT="$ROOT_TEST"
+    export UBUNTU_DEBLOATER_RAM_MB=16384
+    export UBUNTU_DEBLOATER_IS_VM=0
+    export UBUNTU_DEBLOATER_HAS_BATTERY=0
+    export UBUNTU_DEBLOATER_HAS_SSD=1
+    cat > "$MOCK_UNITS_FILE" <<'EOF'
+fstrim.timer disabled inactive
+bluetooth.service enabled active
+cups.service enabled active
+EOF
+    set_installed ubuntu-desktop
+}
 
 run_revert() {
     OUTPUT="$(printf '%s' "$1" | bash "${REPO_DIR}/scripts/revert_debloat.sh" 2>&1)"
@@ -650,6 +727,118 @@ run_revert $'y\n'
 if [[ $EXIT_CODE -eq 0 ]] \
     && assert_contains "$(apt_log)" "apt-get install --assume-yes pkg-a" "deb reinstalled" \
     && assert_contains "$(snap_log)" "snap install firefox" "snap reinstalled"; then
+    pass
+fi
+
+
+# 27. --optimize gaming --dry-run shows the plan and changes nothing.
+begin_test "optimize: gaming dry-run shows plan, changes nothing"
+setup_optimize_root
+run_debloat_args "" --optimize gaming --dry-run
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$OUTPUT" "Optimization plan for profile: gaming" "plan shown" \
+    && assert_contains "$OUTPUT" "vm.swappiness to 10" "gaming swappiness" \
+    && assert_contains "$OUTPUT" "CPU governor to 'performance'" "gaming governor" \
+    && assert_contains "$OUTPUT" "[optional]" "optional extras marked" \
+    && assert_contains "$OUTPUT" "Dry run: nothing was changed" "dry-run notice" \
+    && [[ ! -e "${ROOT_TEST}/etc/sysctl.d/99-ubuntu-debloater.conf" ]] \
+    && [[ ! -f "${STATE_DIR_TEST}/optimize-record.txt" ]] \
+    && assert_not_contains "$(systemctl_log)" "enable --now" "no service changes in dry-run"; then
+    pass
+fi
+
+# 28. --optimize work --yes applies auto tweaks, skips optional extras,
+#     writes configs and the record.
+begin_test "optimize: work --yes applies auto tweaks only"
+setup_optimize_root
+run_debloat_args "" --optimize work --yes
+SYSCTL_CONF="$(cat "${ROOT_TEST}/etc/sysctl.d/99-ubuntu-debloater.conf" 2>/dev/null)"
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$SYSCTL_CONF" "vm.swappiness=10" "swappiness written" \
+    && assert_contains "$SYSCTL_CONF" "vm.dirty_ratio=10" "dirty ratios written" \
+    && assert_contains "$(cat "${ROOT_TEST}/etc/systemd/journald.conf.d/99-ubuntu-debloater.conf")" "SystemMaxUse=200M" "journal limit written" \
+    && [[ "$(cat "${ROOT_TEST}/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")" == "performance" ]] \
+    && assert_contains "$(systemctl_log)" "systemctl enable --now fstrim.timer" "fstrim enabled" \
+    && assert_contains "$OUTPUT" "Skipping optional step" "optionals skipped with --yes" \
+    && assert_not_contains "$(apt_log)" "earlyoom" "earlyoom not installed with --yes" \
+    && assert_not_contains "$(systemctl_log)" "disable" "no service disabled with --yes" \
+    && assert_contains "$(cat "${STATE_DIR_TEST}/optimize-record.txt")" "# profile: work" "record written"; then
+    pass
+fi
+
+# 29. Interactive optional steps ask separately (gaming: gamemode yes,
+#     mangohud no, bluetooth disable yes, cups no).
+begin_test "optimize: optional steps confirmed one by one"
+setup_optimize_root
+run_debloat_args $'y\ny\nn\ny\nn\n' --optimize gaming
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$(apt_log)" "apt-get install --assume-yes gamemode" "gamemode installed after yes" \
+    && assert_not_contains "$(apt_log)" "mangohud" "mangohud skipped after no" \
+    && assert_contains "$(systemctl_log)" "systemctl disable --now bluetooth.service" "bluetooth disabled after yes" \
+    && assert_not_contains "$(systemctl_log)" "disable --now cups.service" "cups kept after no" \
+    && assert_contains "$(cat "${STATE_DIR_TEST}/optimize-record.txt")" "package_installed gamemode" "install recorded" \
+    && assert_contains "$(cat "${STATE_DIR_TEST}/optimize-record.txt")" "service bluetooth.service enabled active" "service state recorded"; then
+    pass
+fi
+
+# 30. Daily profile: balanced governor, swappiness 30, services untouched.
+begin_test "optimize: daily profile balances and keeps services"
+setup_optimize_root
+export UBUNTU_DEBLOATER_HAS_BATTERY=1
+run_debloat_args "" --optimize daily --yes
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$(cat "${ROOT_TEST}/etc/sysctl.d/99-ubuntu-debloater.conf")" "vm.swappiness=30" "daily swappiness" \
+    && [[ "$(cat "${ROOT_TEST}/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")" == "schedutil" ]] \
+    && assert_not_contains "$(systemctl_log)" "disable" "daily keeps services" \
+    && assert_contains "$OUTPUT" "keeps convenience services" "daily note"; then
+    pass
+fi
+
+# 31. VM + HDD + low RAM: governor/fstrim skipped with warnings, zram tip.
+begin_test "optimize: VM/HDD/low-RAM skips unsuitable tweaks"
+setup_optimize_root
+export UBUNTU_DEBLOATER_IS_VM=1
+export UBUNTU_DEBLOATER_HAS_SSD=0
+export UBUNTU_DEBLOATER_RAM_MB=4096
+run_debloat_args "" --optimize gaming --dry-run
+if [[ $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$OUTPUT" "[skipped]  CPU governor" "governor skipped in VM" \
+    && assert_contains "$OUTPUT" "[skipped]  SSD TRIM" "fstrim skipped on HDD" \
+    && assert_contains "$OUTPUT" "zram-tools" "zram suggested for low RAM"; then
+    pass
+fi
+
+# 32. --revert-optimize restores files, governor, swappiness and services.
+begin_test "optimize: revert restores previous state"
+setup_optimize_root
+mkdir -p "${ROOT_TEST}/etc/sysctl.d"
+echo "vm.swappiness=60" > "${ROOT_TEST}/etc/sysctl.d/99-ubuntu-debloater.conf"
+run_debloat_args $'y\ny\nn\ny\nn\n' --optimize gaming
+APPLIED_OK=0
+[[ $EXIT_CODE -eq 0 ]] && APPLIED_OK=1
+run_debloat_args "" --revert-optimize --yes
+if [[ "$APPLIED_OK" -eq 1 && $EXIT_CODE -eq 0 ]] \
+    && [[ "$(cat "${ROOT_TEST}/etc/sysctl.d/99-ubuntu-debloater.conf")" == "vm.swappiness=60" ]] \
+    && [[ ! -e "${ROOT_TEST}/etc/systemd/journald.conf.d/99-ubuntu-debloater.conf" ]] \
+    && [[ "$(cat "${ROOT_TEST}/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")" == "schedutil" ]] \
+    && assert_contains "$(systemctl_log)" "systemctl enable bluetooth.service" "bluetooth re-enabled" \
+    && assert_contains "$(systemctl_log)" "systemctl disable --now fstrim.timer" "fstrim disabled again" \
+    && [[ -f "${STATE_DIR_TEST}/optimize-record.reverted.txt" ]]; then
+    pass
+else
+    fail "revert did not restore the previous state"
+fi
+
+# 33. Invalid optimize usage is rejected; Portuguese alias works.
+begin_test "optimize: invalid profile rejected, alias accepted"
+setup_optimize_root
+run_debloat_args "" --optimize bogus
+BAD1=$EXIT_CODE
+run_debloat_args "" --optimize gaming --snap
+BAD2=$EXIT_CODE
+run_debloat_args "" --optimize jogos --dry-run
+if [[ $BAD1 -ne 0 && $BAD2 -ne 0 && $EXIT_CODE -eq 0 ]] \
+    && assert_contains "$OUTPUT" "profile: gaming" "jogos alias maps to gaming"; then
     pass
 fi
 

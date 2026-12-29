@@ -21,7 +21,7 @@
 
 set -euo pipefail
 
-VERSION="2.0.0"
+VERSION="2.1.0"
 
 usage() {
     cat <<EOF
@@ -72,6 +72,20 @@ Options:
                         also remove the base snaps and purge snapd itself.
                         This removes Snap support entirely (including
                         Livepatch) and needs this explicit second flag.
+      --optimize [profile]
+                        Optimize performance for a usage profile instead of
+                        removing packages: work (continuous work), gaming
+                        (games) or daily (everyday use). Portuguese aliases
+                        trabalho, jogos and diario are accepted too. With
+                        no profile it asks interactively. Every change is
+                        explained first; --dry-run only shows the plan.
+                        Optional extras (installing GameMode/MangoHud/
+                        earlyoom, disabling Bluetooth/printing) always ask
+                        separately and are never approved by --yes.
+                        See docs/optimize.md.
+      --revert-optimize Undo a previous --optimize using its record
+                        (restores config backups, governor, swappiness and
+                        services). Supports --dry-run and --yes.
       --include-telemetry-daemons
                         Also target the crash-reporting/telemetry daemons
                         (whoopsie, apport, apport-gtk, ubuntu-report).
@@ -88,6 +102,9 @@ Examples:
   sudo ./debloat.sh --category games,media   Only games and media packages
   sudo ./debloat.sh --snap                   Also remove bloatware snaps
   sudo ./debloat.sh --snap --remove-snapd    ...and Snap support entirely
+  sudo ./debloat.sh --optimize gaming        Optimize for games
+  ./debloat.sh --optimize work --dry-run     Preview the work profile plan
+  sudo ./debloat.sh --revert-optimize        Undo the last optimization
 
 Removed packages are recorded in /var/lib/ubuntu-debloater/last-removed.txt
 (snaps are recorded there too, marked as snaps); run
@@ -103,6 +120,9 @@ DISTRO_OVERRIDE=""
 CATEGORY_FILTER=""
 PROFILE="full"
 HANDLE_SNAP=0
+OPTIMIZE_PROFILE=""
+OPTIMIZE_REQUESTED=0
+REVERT_OPTIMIZE=0
 REMOVE_SNAPD=0
 INCLUDE_TELEMETRY_DAEMONS=0
 
@@ -126,6 +146,23 @@ while [[ $# -gt 0 ]]; do
         --list) LIST_ONLY=1; shift ;;
         -y|--yes) ASSUME_YES=1; shift ;;
         --snap) HANDLE_SNAP=1; shift ;;
+        --revert-optimize) REVERT_OPTIMIZE=1; shift ;;
+        --optimize)
+            OPTIMIZE_REQUESTED=1
+            case "${2:-}" in
+                work|gaming|daily|trabalho|jogos|diario)
+                    OPTIMIZE_PROFILE="$2"; shift 2 ;;
+                ""|-*) shift ;;
+                *) cli_error "Invalid --optimize profile '$2'. Valid profiles: work, gaming, daily." ;;
+            esac ;;
+        --optimize=*)
+            OPTIMIZE_REQUESTED=1
+            OPTIMIZE_PROFILE="${1#--optimize=}"
+            case "$OPTIMIZE_PROFILE" in
+                work|gaming|daily|trabalho|jogos|diario) ;;
+                *) cli_error "Invalid --optimize profile '${OPTIMIZE_PROFILE}'. Valid profiles: work, gaming, daily." ;;
+            esac
+            shift ;;
         --remove-snapd) REMOVE_SNAPD=1; shift ;;
         --include-telemetry-daemons) INCLUDE_TELEMETRY_DAEMONS=1; shift ;;
         --distro)
@@ -145,6 +182,15 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Portuguese aliases for the optimize profiles.
+case "$OPTIMIZE_PROFILE" in
+    trabalho) OPTIMIZE_PROFILE="work" ;;
+    jogos)    OPTIMIZE_PROFILE="gaming" ;;
+    diario)   OPTIMIZE_PROFILE="daily" ;;
+esac
+if [[ "$OPTIMIZE_REQUESTED" -eq 1 && "$REVERT_OPTIMIZE" -eq 1 ]]; then
+    cli_error "--optimize and --revert-optimize cannot be combined."
+fi
 if [[ "$REMOVE_SNAPD" -eq 1 && "$HANDLE_SNAP" -ne 1 ]]; then
     cli_error "--remove-snapd only makes sense together with --snap."
 fi
@@ -165,6 +211,21 @@ if [[ ! -f "${SCRIPTS_DIR}/functions.sh" ]]; then
 fi
 # shellcheck source=scripts/functions.sh
 source "${SCRIPTS_DIR}/functions.sh"
+# shellcheck source=scripts/optimize.sh
+source "${SCRIPTS_DIR}/optimize.sh"
+
+# Optimization modes are standalone: they never remove packages.
+if [[ "$REVERT_OPTIMIZE" -eq 1 ]]; then
+    run_revert_optimize "$DRY_RUN" "$ASSUME_YES"
+    exit $?
+fi
+if [[ "$OPTIMIZE_REQUESTED" -eq 1 ]]; then
+    if [[ "$HANDLE_SNAP" -eq 1 || -n "$CATEGORY_FILTER" || "$LIST_ONLY" -eq 1 ]]; then
+        cli_error "--optimize is a standalone mode; do not combine it with --snap, --category or --list."
+    fi
+    run_optimize "$OPTIMIZE_PROFILE" "$DRY_RUN" "$ASSUME_YES"
+    exit $?
+fi
 
 # Validate --category now that the known categories are available.
 declare -A CATEGORY_WANTED=()
